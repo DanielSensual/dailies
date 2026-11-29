@@ -2,3 +2,7 @@
 {"ts": "15:03:53", "label": "watch", "reel": 12, "input_tokens": 11553, "cached_tokens": 0, "output_tokens": 407, "response_id": "resp_6b0c85292cc1ef015a594402"}
 {"ts": "15:04:07", "label": "watch", "reel": 13, "input_tokens": 11546, "cached_tokens": 0, "output_tokens": 662, "response_id": "resp_6b0c8537aad53093e9184f7d"}
 {"ts": "15:04:14", "label": "watch", "reel": 14, "input_tokens": 5160, "cached_tokens": 0, "output_tokens": 569, "response_id": "resp_6b0c853e94c48a03b0ed47a6"}
+{"ts": "15:33:47", "label": "followup", "reel": 11, "input_tokens": 11685, "cached_tokens": 11517, "output_tokens": 203, "response_id": "resp_6b0c8c2bbdeb56fd94e348ff", "idle_minutes": 30, "survived": true}
+{"ts": "16:03:56", "label": "followup", "reel": 12, "input_tokens": 11692, "cached_tokens": 11517, "output_tokens": 227, "response_id": "resp_6b0c933c6bee0395fc1748de", "idle_minutes": 60, "survived": true}
+{"ts": "17:04:11", "label": "followup", "reel": 13, "input_tokens": 11685, "cached_tokens": 11517, "output_tokens": 327, "response_id": "resp_6b0ca15bf9bcadf7a2d542a1", "idle_minutes": 120, "survived": true}
+{"ts": "18:04:16", "label": "followup", "reel": 14, "input_tokens": 5299, "cached_tokens": 5117, "output_tokens": 48, "response_id": "resp_6b0caf704ab62780c06b4cca", "idle_minutes": 180, "survived": true}
