@@ -1,16 +1,24 @@
 """Prompts and the output schema for every Muse Ember call Dailies makes.
 
-Three settings decide whether a request can reuse Ember's cached read of a reel:
-the reasoning effort, the output schema, and the reel itself (which is always sent
-first). So every call that sends a reel uses the SAME effort and the SAME schema.
-That is why one schema carries both the first-watch log ("clips") and the answers
-to later questions ("hits"): a new question about a reel that was already watched
-is billed at the cached input rate, 1/25 of the normal price.
+How the prompt cache behaves with video (measured, see trace/probes/):
+
+- A reel's first read is billed at the full input rate.
+- A later request reuses that read only if it starts with exactly the same tokens:
+  the same reasoning effort, the same output schema, and the same first user message
+  (the reel, then the watch instruction).
+- So every follow-up about a reel is sent as a CONTINUATION of that first exchange:
+  the identical first user message, a short assistant turn, then the new instruction.
+  Sent that way, 98.7% of a follow-up's input is served from cache on the very first
+  follow-up, at 1/25 of the input price. A fresh single-message prompt about the same
+  reel gets no discount at all.
+
+That is why one schema carries both the first-watch log ("clips") and the answers to
+follow-up jobs ("hits"), and why `followup_messages` rebuilds the first message exactly.
 """
 
 from __future__ import annotations
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 EFFORT = "minimal"
 SCHEMA_NAME = "dailies"
 
@@ -92,13 +100,13 @@ For each clip:
 Every "tc" must be a clock time read from the picture that falls inside that clip's range. Report only what you actually see and hear. If you are not sure, leave it out."""
 
 
-ASK_TEMPLATE = """You are searching footage for a film editor. This video is a watch reel: {count} clip(s) played back to back. A clock is burned into the top-left corner as R<reel number> MM:SS. The clips sit at these clock times:
+EMPTY_REPLY = '{"clips": [], "hits": []}'
 
-{lines}
+SPEECH_FOLLOWUP = """Second job on the same reel. Leave "clips" as an empty list. Fill "hits" with every spoken line you can clearly hear, in order, one entry per sentence or complete thought. Each has "n", the clip number; "tc", the clock time when the line starts as MM:SS, read from the picture and inside that clip's range; and "text", the words exactly as spoken, in the language spoken. Leave out filler sounds and anything you cannot make out. Do not describe the picture. At most 60 lines."""
 
-The editor is looking for: {question}
+ASK_FOLLOWUP = """Another job on the same reel. The editor is looking for: {question}
 
-Watch and listen to the whole reel. Leave "clips" as an empty list. Fill "hits" with every moment that truly matches what the editor is looking for, at most 12. Each hit has "n", the clip number above; "tc", the clock time when the match starts as MM:SS, read from the picture and inside that clip's range; and "text", at most 16 words saying exactly what matches. If nothing matches, return an empty list. Do not stretch: a near miss is not a hit."""
+Leave "clips" as an empty list. Fill "hits" with every moment that truly matches what the editor is looking for, at most 12. Each hit has "n", the clip number; "tc", the clock time when the match starts as MM:SS, read from the picture and inside that clip's range; and "text", at most 16 words saying exactly what matches. If nothing matches, return an empty list. Do not stretch: a near miss is not a hit."""
 
 
 def watch_prompt(items: list[dict]) -> str:
@@ -106,9 +114,30 @@ def watch_prompt(items: list[dict]) -> str:
     return WATCH_TEMPLATE.format(count=len(items), lines=clip_lines(items))
 
 
-def ask_prompt(items: list[dict], question: str) -> str:
-    """A follow-up question about a reel that was already watched (answered from the cached read)."""
-    return ASK_TEMPLATE.format(count=len(items), lines=clip_lines(items), question=question.strip())
+def speech_followup() -> str:
+    """Instruction for the second pass: every spoken line, with its clock time."""
+    return SPEECH_FOLLOWUP
+
+
+def ask_followup(question: str) -> str:
+    """Instruction that puts an editor's question to a reel that was already watched."""
+    return ASK_FOLLOWUP.format(question=question.strip())
+
+
+def followup_messages(file_id: str, items: list[dict], instruction: str) -> list[dict]:
+    """The `input` list for a follow-up job on a reel.
+
+    The first message is rebuilt exactly as `watch` sent it, so the request starts with
+    the same tokens as the first read and is served from Ember's cache.
+    """
+    return [
+        {"type": "message", "role": "user", "content": [
+            {"type": "input_file", "file_id": file_id},
+            {"type": "input_text", "text": watch_prompt(items)},
+        ]},
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": EMPTY_REPLY}]},
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": instruction}]},
+    ]
 
 
 # --- Text-only calls used by `dailies ask` -------------------------------------------------

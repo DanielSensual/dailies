@@ -150,6 +150,19 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
     tokenize = 'porter unicode61'
 );
 
+CREATE TABLE IF NOT EXISTS passes (
+    reel_id   INTEGER NOT NULL REFERENCES reels(id),
+    name      TEXT NOT NULL,
+    status    TEXT NOT NULL,
+    ledger_id INTEGER,
+    found     INTEGER NOT NULL DEFAULT 0,
+    stored    INTEGER NOT NULL DEFAULT 0,
+    raw       TEXT,
+    error     TEXT,
+    at        TEXT,
+    PRIMARY KEY (reel_id, name)
+);
+
 CREATE TABLE IF NOT EXISTS answers (
     id         INTEGER PRIMARY KEY,
     question   TEXT NOT NULL,

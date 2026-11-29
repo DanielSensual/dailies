@@ -19,6 +19,9 @@ from dailies.meta import MetaError  # noqa: E402
 USAGE = {"input_tokens": 12_000, "output_tokens": 900, "total_tokens": 12_900,
          "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 100}}
 CALL_COST = governor.cost(12_000, 0, 900)
+SPEECH_USAGE = {"input_tokens": 12_150, "output_tokens": 600, "total_tokens": 12_750,
+                "input_tokens_details": {"cached_tokens": 11_517}, "output_tokens_details": {"reasoning_tokens": 50}}
+SPEECH_COST = governor.cost(12_150, 11_517, 600)
 
 
 def clip(n: int, **over) -> dict:
@@ -46,13 +49,18 @@ REEL3 = {"clips": [clip(1, kind="drone", summary="Aerial view of a lake.",
 
 
 class FakeClient:
-    """Stands in for dailies.meta.MetaClient. `replies` maps a reel file name to a payload dict,
-    an Exception to raise, or a string of broken JSON."""
+    """Stands in for dailies.meta.MetaClient.
 
-    def __init__(self, replies: dict) -> None:
+    `replies` maps a reel file name to the first-read reply: a payload dict, an Exception to raise,
+    or a string of broken JSON. `speech` maps a reel file name to the reply of the second, spoken-lines
+    pass: a list of hits, an Exception, or a string of broken JSON (default: no lines)."""
+
+    def __init__(self, replies: dict, speech: dict | None = None) -> None:
         self.replies = replies
+        self.speech = speech or {}
         self.uploaded: list[str] = []
-        self.calls: list[dict] = []
+        self.calls: list[dict] = []        # first reads
+        self.followups: list[dict] = []    # continuation passes
         self.lock = threading.Lock()
 
     def upload(self, path: str, timeout: float = 600) -> str:
@@ -60,17 +68,28 @@ class FakeClient:
             self.uploaded.append(path)
         return "file-" + os.path.basename(path)
 
+    @staticmethod
+    def reply(payload, usage) -> dict:
+        if isinstance(payload, Exception):
+            raise payload
+        if isinstance(payload, str):
+            return {"text": payload, "json": None, "usage": usage, "id": "resp-x", "status": "incomplete",
+                    "latency": 0.5, "headers": {}}
+        return {"text": json.dumps(payload), "json": payload, "usage": usage, "id": "resp-x", "status": "completed",
+                "latency": 0.5, "headers": {}}
+
     def respond(self, content, **kw) -> dict:
         with self.lock:
             self.calls.append({"content": content, **kw})
-        reply = self.replies[content[0]["file_id"][len("file-"):]]
-        if isinstance(reply, Exception):
-            raise reply
-        if isinstance(reply, str):
-            return {"text": reply, "json": None, "usage": USAGE, "id": "resp-x", "status": "incomplete",
-                    "latency": 0.5, "headers": {}}
-        return {"text": json.dumps(reply), "json": reply, "usage": USAGE, "id": "resp-x", "status": "completed",
-                "latency": 0.5, "headers": {}}
+        return self.reply(self.replies[content[0]["file_id"][len("file-"):]], USAGE)
+
+    def respond_messages(self, messages, **kw) -> dict:
+        with self.lock:
+            self.followups.append({"messages": messages, **kw})
+        hits = self.speech.get(messages[0]["content"][0]["file_id"][len("file-"):], [])
+        if isinstance(hits, list):
+            hits = {"clips": [], "hits": hits}
+        return self.reply(hits, SPEECH_USAGE)
 
 
 class WatchTest(unittest.TestCase):
@@ -133,6 +152,17 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(self.q("SELECT reel_id, file_id FROM uploads ORDER BY reel_id")[0],
                          {"reel_id": 1, "file_id": "file-00001.mp4"})
 
+        # Reels 1 and 2 have speech, so each gets a second pass, sent as a continuation of the first exchange
+        # (that is what makes it a cache hit). Reel 3 is a silent drone shot and gets none.
+        self.assertEqual(sorted(f["messages"][0]["content"][0]["file_id"] for f in client.followups),
+                         ["file-00001.mp4", "file-00002.mp4"])
+        follow = [f for f in client.followups if f["messages"][0]["content"][0]["file_id"] == "file-00001.mp4"][0]
+        self.assertEqual(follow["messages"], prompts.followup_messages("file-00001.mp4", items, prompts.speech_followup()))
+        self.assertEqual((follow["schema"], follow["schema_name"], follow["effort"], follow["cache_key"],
+                          follow["max_output_tokens"]),
+                         (prompts.SCHEMA, prompts.SCHEMA_NAME, prompts.EFFORT, "dailies-r00001", 4000))
+        self.assertEqual((summary["speech_passes"], summary["lines"]), (2, 0))
+
     def test_logs_and_moments_are_stored_with_source_times(self) -> None:
         self.run_watch(jobs=2)
         a, b, c = self.ids["x/a.mp4"], self.ids["x/b.mp4"], self.ids["x/c.mp4"]
@@ -177,17 +207,18 @@ class WatchTest(unittest.TestCase):
         summary, _ = self.run_watch(jobs=2)
         rows = self.q("SELECT stage, ref, status, input_tokens, output_tokens, cost_usd FROM ledger ORDER BY ref")
         self.assertEqual([(r["stage"], r["ref"], r["status"]) for r in rows],
-                         [("watch", "reel:1", "ok"), ("watch", "reel:2", "ok"), ("watch", "reel:3", "ok")])
-        self.assertAlmostEqual(sum(r["cost_usd"] for r in rows), 3 * CALL_COST)
-        self.assertAlmostEqual(summary["cost_usd"], 3 * CALL_COST)
+                         [("watch", "reel:1", "ok"), ("watch", "reel:1:speech", "ok"), ("watch", "reel:2", "ok"),
+                          ("watch", "reel:2:speech", "ok"), ("watch", "reel:3", "ok")])
+        self.assertAlmostEqual(sum(r["cost_usd"] for r in rows), 3 * CALL_COST + 2 * SPEECH_COST)
+        self.assertAlmostEqual(summary["cost_usd"], 3 * CALL_COST + 2 * SPEECH_COST)
         self.assertAlmostEqual(summary["footage_hours"], (6.5 + 5.0 + 5.0) / 3600.0)
 
     def test_resume_makes_no_new_calls(self) -> None:
         self.run_watch(jobs=2)
         summary, client = self.run_watch(jobs=2)
         self.assertEqual((summary["watched"], summary["skipped"]), (0, 3))
-        self.assertEqual((client.calls, client.uploaded), ([], []))
-        self.assertEqual(len(self.q("SELECT * FROM ledger")), 3)
+        self.assertEqual((client.calls, client.followups, client.uploaded), ([], [], []))
+        self.assertEqual(len(self.q("SELECT * FROM ledger")), 5)
 
     def test_budget_stop_leaves_the_rest_unwatched(self) -> None:
         # A reservation is priced at its worst case: about 3,500 input + 8,000 output tokens = $0.0044.
@@ -195,9 +226,9 @@ class WatchTest(unittest.TestCase):
         summary, client = self.run_watch(cap=0.005, jobs=1)
         self.assertEqual(summary["watched"], 1)
         self.assertTrue(summary["stopped_for_budget"])
-        self.assertEqual(len(client.calls), 1)
+        self.assertEqual((len(client.calls), len(client.followups)), (1, 1))
         self.assertEqual(len(self.q("SELECT * FROM watches")), 1)
-        self.assertEqual(len(self.q("SELECT * FROM ledger")), 1)
+        self.assertEqual([r["ref"] for r in self.q("SELECT ref FROM ledger ORDER BY id")], ["reel:1", "reel:1:speech"])
 
     def test_api_error_is_recorded_and_retried_next_run(self) -> None:
         self.replies["00002.mp4"] = MetaError(400, "bad request", False)
@@ -235,6 +266,57 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(led["status"], "ok")
         self.assertAlmostEqual(led["cost_usd"], CALL_COST)
         self.assertEqual(self.q("SELECT * FROM logs WHERE reel_id=1"), [])
+
+    def test_spoken_lines_from_the_second_pass_replace_first_pass_quotes(self) -> None:
+        speech = {"00001.mp4": [
+            {"n": 1, "tc": "00:02", "text": "Look at these shells, babe"},
+            {"n": 1, "tc": "00:03", "text": "I found four of them"},
+            {"n": 2, "tc": "00:06", "text": "There he goes"},
+            {"n": 2, "tc": "00:30", "text": "this time is outside clip two"},
+            {"n": 9, "tc": "00:01", "text": "there is no clip nine"},
+        ]}
+        summary, _ = self.run_watch(client=FakeClient(self.replies, speech), jobs=2)
+        self.assertEqual((summary["speech_passes"], summary["lines"]), (2, 3))
+        a, b, c = self.ids["x/a.mp4"], self.ids["x/b.mp4"], self.ids["x/c.mp4"]
+        quotes = self.q("SELECT reel_id, seq, clip_id, reel_time, src_time, text FROM moments WHERE kind='quote'"
+                        " ORDER BY reel_id, reel_time")
+        self.assertEqual(quotes, [
+            {"reel_id": 1, "seq": 0, "clip_id": a, "reel_time": 2.0, "src_time": 2.0, "text": "Look at these shells, babe"},
+            {"reel_id": 1, "seq": 0, "clip_id": a, "reel_time": 3.0, "src_time": 3.0, "text": "I found four of them"},
+            {"reel_id": 1, "seq": 1, "clip_id": b, "reel_time": 6.0, "src_time": 2.0, "text": "There he goes"},
+            # reel 2's second pass heard nothing, so its first-pass quote stays
+            {"reel_id": 2, "seq": 0, "clip_id": c, "reel_time": 3.0, "src_time": 3.0, "text": "We met at a bachata festival"},
+        ])
+        # moments from the first pass are untouched, and the index follows the quotes
+        self.assertEqual(len(self.q("SELECT * FROM moments WHERE kind='moment' AND reel_id=1")), 2)
+        found = self.q("SELECT kind, clip_id, src_time FROM search WHERE search MATCH 'shells' ORDER BY src_time")
+        self.assertEqual([(r["kind"], r["src_time"]) for r in found if r["kind"] == "quote"], [("quote", 2.0)])
+        self.assertEqual(self.q("SELECT body FROM search WHERE kind='quote' AND reel_id=1 ORDER BY src_time, body")[0]["body"],
+                         "Look at these shells, babe")
+        passes = self.q("SELECT reel_id, name, status, found, stored FROM passes ORDER BY reel_id")
+        self.assertEqual(passes, [
+            {"reel_id": 1, "name": "speech", "status": "ok", "found": 5, "stored": 3},
+            {"reel_id": 2, "name": "speech", "status": "ok", "found": 0, "stored": 0},
+        ])
+
+    def test_a_failed_second_pass_keeps_the_first_pass_log(self) -> None:
+        speech = {"00001.mp4": MetaError(500, "boom", True), "00002.mp4": '{"clips": [], "hi'}
+        summary, _ = self.run_watch(client=FakeClient(self.replies, speech), jobs=2)
+        self.assertEqual((summary["watched"], summary["failed"], summary["speech_passes"], summary["lines"]), (3, 0, 0, 0))
+        self.assertEqual([w["status"] for w in self.q("SELECT status FROM watches ORDER BY reel_id")], ["ok", "ok", "ok"])
+        self.assertEqual(len(self.q("SELECT * FROM moments WHERE kind='quote'")), 2)
+        passes = {r["reel_id"]: r for r in self.q("SELECT * FROM passes")}
+        self.assertEqual((passes[1]["status"], passes[2]["status"]), ("error", "invalid"))
+        self.assertIn("500", passes[1]["error"])
+        led = {r["ref"]: r for r in self.q("SELECT ref, status, cost_usd FROM ledger")}
+        self.assertEqual(led["reel:1:speech"]["status"], "unknown")       # a 500 may have been billed
+        self.assertEqual(led["reel:2:speech"]["status"], "ok")            # an unusable reply is still paid for
+        self.assertAlmostEqual(led["reel:2:speech"]["cost_usd"], SPEECH_COST)
+
+    def test_speech_pass_can_be_turned_off(self) -> None:
+        summary, client = self.run_watch(jobs=2, speech=False)
+        self.assertEqual((summary["watched"], summary["speech_passes"], client.followups), (3, 0, []))
+        self.assertEqual(self.q("SELECT * FROM passes"), [])
 
     def test_force_rewatch_replaces_old_rows(self) -> None:
         self.run_watch(jobs=2)

@@ -70,8 +70,13 @@ class FakeClient:
                         picks.append({"id": int(line.split(" | ", 1)[0]), "why": "matches " + wanted[:20]})
                         break
             return self.reply({"picks": picks}, TEXT_USAGE)
-        assert name == prompts.SCHEMA_NAME, name
-        return self.reply({"clips": [], "hits": self.hits.get(content[0]["file_id"], [])}, REEL_USAGE)
+        raise AssertionError("reel calls must go through respond_messages, as a continuation of the first watch")
+
+    def respond_messages(self, messages, **kw) -> dict:
+        assert kw.get("schema_name") == prompts.SCHEMA_NAME, kw.get("schema_name")
+        with self.lock:
+            self.calls.append({"messages": messages, "content": messages[0]["content"], **kw})
+        return self.reply({"clips": [], "hits": self.hits.get(messages[0]["content"][0]["file_id"], [])}, REEL_USAGE)
 
     def named(self, name: str) -> list[dict]:
         return [c for c in self.calls if c.get("schema_name") == name]
@@ -159,10 +164,8 @@ class AskTest(unittest.TestCase):
         reel_calls = client.named(prompts.SCHEMA_NAME)
         self.assertEqual(len(reel_calls), 1)
         items = [dict(r) for r in self.conn.execute("SELECT * FROM reel_items WHERE reel_id=1 ORDER BY seq")]
-        self.assertEqual(reel_calls[0]["content"], [
-            {"type": "input_file", "file_id": "file-1"},
-            {"type": "input_text", "text": prompts.ask_prompt(items, question)},
-        ])
+        self.assertEqual(reel_calls[0]["messages"],
+                         prompts.followup_messages("file-1", items, prompts.ask_followup(question)))
         self.assertEqual((reel_calls[0]["schema"], reel_calls[0]["effort"], reel_calls[0]["cache_key"],
                           reel_calls[0]["max_output_tokens"]),
                          (prompts.SCHEMA, prompts.EFFORT, "dailies-r00001", 1500))
@@ -243,7 +246,7 @@ class AskTest(unittest.TestCase):
         est = result["estimate"]
         self.assertTrue(result["needs_confirmation"])
         self.assertEqual((result["mode"], result["results"], est["reels"]), ("rewatch", [], 2))
-        tokens = [watch.estimate_tokens(120.0), watch.estimate_tokens(50.0)]
+        tokens = [watch.estimate_tokens(120.0) + 600, watch.estimate_tokens(50.0) + 600]
         self.assertAlmostEqual(est["worst_usd"], sum(governor.cost(t, 0, 1500) for t in tokens))
         self.assertAlmostEqual(est["cached_usd"], sum(governor.cost(t, t, 300) for t in tokens))
         self.assertEqual((client.calls, self.ledger()), ([], []))
@@ -277,7 +280,7 @@ class AskTest(unittest.TestCase):
         self.assertEqual(result["results"], [])
 
     def test_budget_stop_keeps_the_index_answer(self) -> None:
-        # plan and judge are tiny; the reel call reserves about $0.0021, which a $0.002 cap refuses
+        # plan and judge are tiny; the reel call reserves about $0.0022, which a $0.002 cap refuses
         client = FakeClient(self.FISH_PLAN, ["releases the fish into the surf"], self.FISH_HITS)
         result = self.run_ask("fish being released", client, cap=0.002)
         self.assertTrue(result["stopped_for_budget"])

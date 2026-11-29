@@ -81,6 +81,30 @@ class MetaClientTest(unittest.TestCase):
         self.assertGreaterEqual(result["latency"], 0.0)
         self.assertEqual(result["headers"]["x-ratelimit-remaining-tokens"], "3990000")
 
+    def test_respond_messages_sends_the_input_list_as_given(self) -> None:
+        client, transport = self.client([(200, {}, ok_response())])
+        messages = [
+            {"type": "message", "role": "user", "content": [
+                {"type": "input_file", "file_id": "file-1"}, {"type": "input_text", "text": "Log this reel."}]},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "{}"}]},
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Now list the spoken lines."}]},
+        ]
+        result = client.respond_messages(messages, max_output_tokens=4000, schema=SCHEMA, schema_name="dailies",
+                                         cache_key="dailies-r00001")
+        call = transport.calls[0]
+        self.assertEqual((call["method"], call["url"]), ("POST", BASE + "/responses"))
+        self.assertEqual(json.loads(call["body"]), {
+            "model": "muse-ember-1.0",
+            "input": messages,
+            "max_output_tokens": 4000,
+            "reasoning": {"effort": "minimal"},
+            "store": False,
+            "prompt_cache_key": "dailies-r00001",
+            "prompt_cache_retention": "24h",
+            "text": {"format": {"type": "json_schema", "name": "dailies", "schema": SCHEMA, "strict": True}},
+        })
+        self.assertEqual((result["json"], result["status"], result["usage"]), ({"answer": "yes"}, "completed", USAGE))
+
     def test_respond_without_schema_or_cache_key(self) -> None:
         client, transport = self.client([(200, {}, ok_response("plain words"))])
         result = client.respond([{"type": "input_text", "text": "hi"}], max_output_tokens=64)
