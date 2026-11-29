@@ -91,6 +91,64 @@ CREATE TABLE IF NOT EXISTS ledger (
     error             TEXT,
     note              TEXT
 );
+
+CREATE TABLE IF NOT EXISTS uploads (
+    reel_id     INTEGER PRIMARY KEY REFERENCES reels(id),
+    file_id     TEXT NOT NULL,
+    bytes       INTEGER,
+    uploaded_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS watches (
+    reel_id        INTEGER PRIMARY KEY REFERENCES reels(id),
+    status         TEXT NOT NULL,
+    ledger_id      INTEGER,
+    prompt_version TEXT,
+    raw            TEXT,
+    error          TEXT,
+    watched_at     TEXT
+);
+
+CREATE TABLE IF NOT EXISTS logs (
+    reel_id     INTEGER NOT NULL REFERENCES reels(id),
+    seq         INTEGER NOT NULL,
+    clip_id     INTEGER NOT NULL REFERENCES clips(id),
+    kind        TEXT,
+    summary     TEXT,
+    setting     TEXT,
+    people      TEXT,
+    speech      TEXT,
+    language    TEXT,
+    quality     TEXT,
+    sounds      TEXT,
+    screen_text TEXT,
+    tags        TEXT,
+    PRIMARY KEY (reel_id, seq)
+);
+CREATE INDEX IF NOT EXISTS logs_clip ON logs(clip_id);
+
+CREATE TABLE IF NOT EXISTS moments (
+    id        INTEGER PRIMARY KEY,
+    reel_id   INTEGER NOT NULL REFERENCES reels(id),
+    seq       INTEGER NOT NULL,
+    clip_id   INTEGER NOT NULL REFERENCES clips(id),
+    kind      TEXT NOT NULL,
+    reel_time REAL NOT NULL,
+    src_time  REAL NOT NULL,
+    text      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS moments_clip ON moments(clip_id);
+CREATE INDEX IF NOT EXISTS moments_reel ON moments(reel_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
+    body,
+    kind UNINDEXED,
+    clip_id UNINDEXED,
+    reel_id UNINDEXED,
+    seq UNINDEXED,
+    src_time UNINDEXED,
+    tokenize = 'porter unicode61'
+);
 """
 
 
