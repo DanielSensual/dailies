@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import math
 import os
 import re
@@ -62,10 +63,20 @@ def _part_path(output: str) -> str:
     return output + ".part.mp4"
 
 
-def _probe_duration(path: str) -> float | None:
+def duration_ok(video: float | None, audio: float | None, planned: float) -> bool:
+    if video is None:
+        return False
+    if abs(video - planned) > 0.1:
+        return False
+    if audio is not None and abs(audio - planned) > 0.5:
+        return False
+    return True
+
+
+def _probe_stream_durations(path: str) -> tuple[float | None, float | None] | None:
     try:
         proc = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "json", path],
             capture_output=True, text=True,
         )
     except (OSError, subprocess.SubprocessError):
@@ -73,9 +84,36 @@ def _probe_duration(path: str) -> float | None:
     if proc.returncode != 0:
         return None
     try:
-        return float(proc.stdout.strip().splitlines()[0].strip())
-    except (ValueError, IndexError):
+        data = json.loads(proc.stdout)
+    except (ValueError, TypeError):
         return None
+    streams = data.get("streams") if isinstance(data, dict) else None
+    if not isinstance(streams, list):
+        return None
+    video: float | None = None
+    audio: float | None = None
+    has_video = False
+    for stream in streams:
+        if not isinstance(stream, dict):
+            continue
+        codec_type = stream.get("codec_type")
+        if codec_type not in ("video", "audio"):
+            continue
+        raw = stream.get("duration")
+        parsed: float | None = None
+        if raw is not None:
+            try:
+                parsed = float(raw)
+            except (TypeError, ValueError):
+                parsed = None
+        if codec_type == "video":
+            has_video = True
+            video = parsed
+        else:
+            audio = parsed
+    if not has_video:
+        return None
+    return (video, audio)
 
 
 def plan(work: str, reel_len: float = 180.0, max_items: int = 40, kinds: list[str] | None = None) -> int:
@@ -315,7 +353,7 @@ def _render_one(job: dict) -> dict:
             "error": "ffmpeg produced no output",
             "built_at": db.now(),
         }
-    probed = _probe_duration(part)
+    probed = _probe_stream_durations(part)
     if probed is None:
         cleanup_part()
         return {
@@ -325,8 +363,11 @@ def _render_one(job: dict) -> dict:
             "error": "output does not probe cleanly",
             "built_at": db.now(),
         }
-    if abs(probed - planned_duration) > 0.1:
-        err = f"duration mismatch: {probed:.3f} vs {planned_duration:.3f}"
+    video_dur, audio_dur = probed
+    if not duration_ok(video_dur, audio_dur, planned_duration):
+        video_str = f"{video_dur:.3f}" if video_dur is not None else "none"
+        audio_str = f"{audio_dur:.3f}" if audio_dur is not None else "none"
+        err = f"duration mismatch: video {video_str} audio {audio_str} vs {planned_duration:.3f}"
         cleanup_part()
         return {
             "reel_id": reel_id,
