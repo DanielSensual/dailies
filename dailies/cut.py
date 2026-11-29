@@ -9,10 +9,40 @@ import subprocess
 import sys
 
 from dailies import db
+from dailies.reels import FONT_PATHS
 
 
 def _escape_lut(path: str) -> str:
     return path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+
+
+def auto_size(segments) -> str:
+    if not segments:
+        return "1920x1080"
+    n = len(segments)
+    portrait = sum(1 for s in segments if s.get("portrait"))
+    if portrait * 2 > n:
+        return "1080x1920"
+    return "1920x1080"
+
+
+def label_text(segment: dict) -> str:
+    relpath = segment.get("relpath") or ""
+    base = os.path.basename(relpath)
+    try:
+        start_val = float(segment.get("start", 0))
+    except (TypeError, ValueError):
+        start_val = 0.0
+    total = int(start_val // 1) if start_val >= 0 else int(start_val // 1)
+    hours = total // 3600
+    rem = total % 3600
+    mins = rem // 60
+    secs = rem % 60
+    if hours:
+        stamp = f"{hours}:{mins:02d}:{secs:02d}"
+    else:
+        stamp = f"{mins:02d}:{secs:02d}"
+    return f"{base}  {stamp}"
 
 
 def plan_cut(conn, answer_id: int, *, pre: float = 1.0, post: float = 4.0, max_items: int = 20,
@@ -51,7 +81,7 @@ def plan_cut(conn, answer_id: int, *, pre: float = 1.0, post: float = 4.0, max_i
         except (TypeError, ValueError):
             continue
         clip = conn.execute(
-            "SELECT path, relpath, duration, has_audio FROM clips WHERE id=?", (clip_id,)
+            "SELECT path, relpath, duration, has_audio, width, height FROM clips WHERE id=?", (clip_id,)
         ).fetchone()
         if clip is None:
             continue
@@ -89,6 +119,10 @@ def plan_cut(conn, answer_id: int, *, pre: float = 1.0, post: float = 4.0, max_i
                     flat = True
                     break
             flat_cache[clip_id] = flat
+        try:
+            portrait = int(clip["height"]) > int(clip["width"])
+        except (TypeError, ValueError, KeyError, IndexError):
+            portrait = False
         seg = {
             "clip_id": clip_id,
             "path": clip["path"],
@@ -99,6 +133,7 @@ def plan_cut(conn, answer_id: int, *, pre: float = 1.0, post: float = 4.0, max_i
             "rank": result.get("rank"),
             "has_audio": bool(clip["has_audio"]),
             "flat": flat_cache[clip_id],
+            "portrait": portrait,
         }
         # Merge with same-clip segments that overlap or come within 1s.
         while True:
@@ -143,8 +178,8 @@ def plan_cut(conn, answer_id: int, *, pre: float = 1.0, post: float = 4.0, max_i
 
 
 def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, post: float = 4.0,
-        max_items: int = 20, only_verified: bool = False, size: str = "1920x1080",
-        lut: str | None = None) -> dict:
+        max_items: int = 20, only_verified: bool = False, size: str = "auto",
+        lut: str | None = None, label: bool = False) -> dict:
     abs_work = os.path.abspath(work)
     conn = db.connect(abs_work)
     try:
@@ -160,6 +195,9 @@ def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, 
 
     try:
         # parse size
+        if size == "auto":
+            existing = [s for s in segments if s.get("path") and os.path.isfile(s["path"])]
+            size = auto_size(existing)
         try:
             w_str, h_str = size.split("x")
             width = int(w_str)
@@ -167,6 +205,8 @@ def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, 
         except (ValueError, AttributeError):
             width, height = 1920, 1080
             size = "1920x1080"
+        else:
+            size = f"{width}x{height}"
 
         rendered: list[tuple[dict, str]] = []
         skipped: list[dict] = []
@@ -177,9 +217,23 @@ def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, 
                 skipped.append({"clip_id": seg["clip_id"], "relpath": seg["relpath"], "reason": "source missing"})
                 continue
             d = round(float(seg["end"]) - float(seg["start"]), 3)
+            label_filter = ""
+            if label:
+                label_path = os.path.join(tmp_dir, "label-%03d.txt" % seg_index)
+                with open(label_path, "w", encoding="utf-8") as lf:
+                    lf.write(label_text(seg))
+                font_file = next((p for p in FONT_PATHS if os.path.isfile(p)), None)
+                if font_file:
+                    font_part = f"fontfile={_escape_lut(font_file)}"
+                else:
+                    font_part = "font=monospace"
+                label_filter = (f",drawtext={font_part}:textfile={_escape_lut(label_path)}"
+                                 f":x=24:y=h-th-24:fontsize={round(height / 30)}:fontcolor=white"
+                                 f":box=1:boxcolor=black@0.6:boxborderw=10")
             vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
                   f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=24000/1001"
                   + (f",lut3d=file={_escape_lut(lut)}" if (lut is not None and seg["flat"]) else "")
+                  + label_filter
                   + ",format=yuv420p")
             tmp_out = os.path.join(tmp_dir, "seg-%03d.mp4" % seg_index)
             seg_index += 1
@@ -209,7 +263,7 @@ def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, 
             rendered.append((seg, tmp_out))
 
         if not rendered:
-            return {"out": None, "segments": 0, "skipped": len(skipped), "duration": 0.0}
+            return {"out": None, "segments": 0, "skipped": len(skipped), "duration": 0.0, "size": size}
 
         list_path = os.path.join(tmp_dir, "list.txt")
         with open(list_path, "w", encoding="utf-8") as f:
@@ -234,7 +288,7 @@ def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, 
             reason = (proc.stderr or "")[-200:]
             for seg, _ in rendered:
                 skipped.append({"clip_id": seg["clip_id"], "relpath": seg["relpath"], "reason": reason})
-            return {"out": None, "segments": 0, "skipped": len(skipped), "duration": 0.0}
+            return {"out": None, "segments": 0, "skipped": len(skipped), "duration": 0.0, "size": size}
         os.replace(part_path, out_path)
 
         total = 0.0
@@ -258,11 +312,13 @@ def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, 
             "duration": duration,
             "segments": sidecar_segments,
             "skipped": skipped,
+            "size": size,
+            "label": bool(label),
         }
         with open(sidecar_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2)
 
-        return {"out": out_path, "segments": len(rendered), "skipped": len(skipped), "duration": duration}
+        return {"out": out_path, "segments": len(rendered), "skipped": len(skipped), "duration": duration, "size": size}
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -276,8 +332,9 @@ def add_parser(subparsers) -> None:
     parser.add_argument("--post", type=float, default=4.0)
     parser.add_argument("--max", dest="max_items", type=int, default=20)
     parser.add_argument("--only-verified", action="store_true")
-    parser.add_argument("--size", default="1920x1080")
+    parser.add_argument("--size", default="auto")
     parser.add_argument("--lut", default=None)
+    parser.add_argument("--label", action="store_true")
     parser.set_defaults(func=run)
 
 
@@ -290,8 +347,9 @@ def run(args) -> int:
         post=float(getattr(args, "post", 4.0)),
         max_items=int(getattr(args, "max_items", 20)) if getattr(args, "max_items", None) is not None else 20,
         only_verified=bool(getattr(args, "only_verified", False)),
-        size=getattr(args, "size", "1920x1080") or "1920x1080",
+        size=getattr(args, "size", "auto") or "auto",
         lut=getattr(args, "lut", None),
+        label=bool(getattr(args, "label", False)),
     )
     if not result["out"]:
         print(f"cut: answer {int(getattr(args, 'answer'))} not found or nothing could be cut", file=sys.stderr)
