@@ -70,6 +70,9 @@ Work directory: `/Volumes/NINJVP/_dailies`. Repository: `~/Projects/dailies`. Ev
 
 15. Failed or invalid reels, if any: `python3 -m dailies watch --work /Volumes/NINJVP/_dailies --retry-invalid` picks them up (a few cents at most). Not on camera.
 16. Questions for the video (each about a tenth of a cent; the page shows the price). Ask them in the page while recording again. Good ones are things only the footage can answer: something said ("what he says about the pool party"), something seen ("two people dancing on a road", "the fish being released"), a feeling ("the moment everyone laughs"). Then **Cut these** on the best answer: the cut comes from the camera originals, portrait or landscape to match.
+
+    No need to rush 16–18. In a probe (one reel per interval), follow-ups sent between 30 minutes and three hours after a reel's watch were still about 97 percent cached. Past three hours is unmeasured: if the cache has gone, "look again" costs several times more, and the page shows that price before anything is spent.
+
 17. "Look again" (re-watch) once on camera: the page shows the price before anything is spent. Keep it to one question; it puts the question to every reel.
 18. The agent: see `docs/AGENT.md` for the one-line request and the command (Muse Code on Muse Ember with the Dailies tools; capped at five cents of tool spend).
 19. Accuracy (about 20 minutes of your time): `python3 -m dailies accuracy --work /Volumes/NINJVP/_dailies --sample 40`, then **Check Ember** in the page: watch each claim's clip and press 1 (right), 2 (right thing, wrong time) or 3 (wrong). `python3 -m dailies accuracy --work /Volumes/NINJVP/_dailies` prints the numbers for the README.
