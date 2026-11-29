@@ -92,3 +92,62 @@ def add_clip_row(conn, path: str, root: str) -> int:
     )
     conn.commit()
     return int(cur.lastrowid)
+
+
+def make_mezz(path: str, seconds: float, color: str = "red", portrait: bool = False) -> str:
+    """Write a file shaped exactly like a `dailies mezz` proxy: solid colour, 2 fps, all-intra, mono 16 kHz."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    size = "288x512" if portrait else "512x288"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", f"color=c={color}:s={size}:r=2:d={seconds}",
+         "-f", "lavfi", "-i", f"sine=frequency=330:duration={seconds}",
+         "-t", str(seconds),
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-g", "1", "-r", "2", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-ac", "1", "-ar", "16000", "-b:a", "32k", "-movflags", "+faststart", path],
+        check=True,
+    )
+    return path
+
+
+def add_fake_clip(conn, root: str, relpath: str, seconds: float, portrait: bool = False, kind: str = "camera") -> int:
+    """Insert a usable clips row whose source file does not need to exist (enough for `reels`)."""
+    from dailies import db
+
+    root = os.path.abspath(root)
+    width, height = (2160, 3840) if portrait else (3840, 2160)
+    cur = conn.execute(
+        "INSERT INTO clips (path, root, relpath, size, mtime, duration, width, height, rotation, fps,"
+        " vcodec, acodec, has_audio, kind, probed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (os.path.join(root, relpath), root, relpath, 1000, 0.0, seconds, width, height, 0, 30.0,
+         "hevc", "pcm_s16be", 1, kind, db.now()),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def add_mezz_row(conn, clip_id: int, path: str) -> None:
+    """Insert the mezz row for an existing proxy file, measured with ffprobe."""
+    from dailies import db
+
+    v = video_stream(path)
+    conn.execute(
+        "INSERT OR REPLACE INTO mezz (clip_id, path, width, height, fps, duration, size, method, seconds, error, built_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (clip_id, os.path.abspath(path), int(v["width"]), int(v["height"]), 2.0, duration(path),
+         os.path.getsize(path), "keyframes", 0.1, None, db.now()),
+    )
+    conn.commit()
+
+
+def pixel(path: str, t: float, x: int, y: int) -> tuple[int, int, int]:
+    """RGB of pixel (x, y) in the first frame at or after time `t` (seconds)."""
+    v = video_stream(path)
+    width = int(v["width"])
+    raw = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{t:.3f}", "-i", path,
+         "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        check=True, capture_output=True,
+    ).stdout
+    offset = (y * width + x) * 3
+    return (raw[offset], raw[offset + 1], raw[offset + 2])

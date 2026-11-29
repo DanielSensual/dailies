@@ -46,6 +46,30 @@ CREATE TABLE IF NOT EXISTS mezz (
     error     TEXT,
     built_at  TEXT
 );
+
+CREATE TABLE IF NOT EXISTS reels (
+    id          INTEGER PRIMARY KEY,
+    orientation TEXT NOT NULL,
+    group_dir   TEXT NOT NULL,
+    duration    REAL NOT NULL,
+    n_items     INTEGER NOT NULL,
+    path        TEXT,
+    size        INTEGER,
+    error       TEXT,
+    built_at    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS reel_items (
+    reel_id    INTEGER NOT NULL REFERENCES reels(id),
+    seq        INTEGER NOT NULL,
+    clip_id    INTEGER NOT NULL REFERENCES clips(id),
+    reel_start REAL NOT NULL,
+    reel_end   REAL NOT NULL,
+    src_start  REAL NOT NULL,
+    src_end    REAL NOT NULL,
+    PRIMARY KEY (reel_id, seq)
+);
+CREATE INDEX IF NOT EXISTS reel_items_clip ON reel_items(clip_id);
 """
 
 
