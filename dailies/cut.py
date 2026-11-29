@@ -11,6 +11,25 @@ import sys
 from dailies import db
 from dailies.reels import FONT_PATHS
 
+_HWACCEL_ARGS: list[str] | None = None
+
+
+def hwaccel_args() -> list[str]:
+    global _HWACCEL_ARGS
+    if _HWACCEL_ARGS is not None:
+        return list(_HWACCEL_ARGS)
+    try:
+        proc = subprocess.run(["ffmpeg", "-hide_banner", "-hwaccels"], capture_output=True, text=True, timeout=10)
+        words = (proc.stdout or "").split()
+        _HWACCEL_ARGS = ["-hwaccel", "videotoolbox"] if "videotoolbox" in words else []
+    except Exception:
+        _HWACCEL_ARGS = []
+    return list(_HWACCEL_ARGS)
+
+
+def label_fontsize(width, height) -> int:
+    return max(10, round(min(width, height) / 30))
+
 
 def _escape_lut(path: str) -> str:
     return path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
@@ -228,7 +247,7 @@ def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, 
                 else:
                     font_part = "font=monospace"
                 label_filter = (f",drawtext={font_part}:textfile={_escape_lut(label_path)}"
-                                 f":x=24:y=h-th-24:fontsize={round(height / 30)}:fontcolor=white"
+                                 f":x=24:y=h-th-24:fontsize={label_fontsize(width, height)}:fontcolor=white"
                                  f":box=1:boxcolor=black@0.6:boxborderw=10")
             vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
                   f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=24000/1001"
@@ -237,7 +256,8 @@ def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, 
                   + ",format=yuv420p")
             tmp_out = os.path.join(tmp_dir, "seg-%03d.mp4" % seg_index)
             seg_index += 1
-            cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            hw = list(hwaccel_args())
+            cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"] + hw + [
                    "-ss", "%.3f" % float(seg["start"]), "-t", "%.3f" % d, "-i", src]
             if not seg["has_audio"]:
                 cmd += ["-f", "lavfi", "-t", "%.3f" % d, "-i", "anullsrc=r=48000:cl=stereo"]
@@ -249,16 +269,27 @@ def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, 
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
                     "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k",
                     tmp_out]
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-            except subprocess.SubprocessError as exc:
-                stderr = getattr(exc, "stderr", "") or str(exc)
-                if isinstance(stderr, bytes):
-                    stderr = stderr.decode("utf-8", "replace")
-                skipped.append({"clip_id": seg["clip_id"], "relpath": seg["relpath"], "reason": stderr[-200:]})
-                continue
-            if proc.returncode != 0:
-                skipped.append({"clip_id": seg["clip_id"], "relpath": seg["relpath"], "reason": (proc.stderr or "")[-200:]})
+            if hw:
+                cmds = [cmd, cmd[:5] + cmd[5 + len(hw):]]
+            else:
+                cmds = [cmd]
+            last_reason = ""
+            ok = False
+            for attempt in cmds:
+                try:
+                    proc = subprocess.run(attempt, capture_output=True, text=True, timeout=600)
+                except subprocess.SubprocessError as exc:
+                    stderr = getattr(exc, "stderr", "") or str(exc)
+                    if isinstance(stderr, bytes):
+                        stderr = stderr.decode("utf-8", "replace")
+                    last_reason = stderr[-200:]
+                    continue
+                if proc.returncode == 0:
+                    ok = True
+                    break
+                last_reason = (proc.stderr or "")[-200:]
+            if not ok:
+                skipped.append({"clip_id": seg["clip_id"], "relpath": seg["relpath"], "reason": last_reason})
                 continue
             rendered.append((seg, tmp_out))
 

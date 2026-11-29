@@ -12,7 +12,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from dailies import accuracy, db, receipt, search
+from dailies import accuracy, cut, db, receipt, search
 from dailies.governor import Governor
 
 MISSING_KEY_MSG = "MODEL_API_KEY is not set: browsing works, asking and watching do not"
@@ -40,6 +40,128 @@ _MEDIA_TYPES = {
 }
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
+
+_RENDER_SLOTS = threading.BoundedSemaphore(2)
+_FFMPEG_LOCKS: dict = {}
+_FFMPEG_LOCKS_LOCK = threading.Lock()
+
+
+def _path_lock(cache_path: str) -> threading.Lock:
+    with _FFMPEG_LOCKS_LOCK:
+        lock = _FFMPEG_LOCKS.get(cache_path)
+        if lock is None:
+            lock = threading.Lock()
+            _FFMPEG_LOCKS[cache_path] = lock
+        return lock
+
+
+def _ffmpeg_run(cmd: list[str]) -> int:
+    with _RENDER_SLOTS:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            return proc.returncode
+        except Exception:
+            return -1
+
+
+def render_preview(work: str, clip_id: int, t: float, d: float = 8.0) -> str | None:
+    work_abs = os.path.abspath(work)
+    try:
+        dd = float(d)
+    except (TypeError, ValueError):
+        dd = 8.0
+    dd = max(1.0, min(30.0, dd))
+    try:
+        tt = float(t)
+    except (TypeError, ValueError):
+        tt = 0.0
+    conn = db.connect(work_abs)
+    try:
+        row = conn.execute(
+            "SELECT path, duration, width, height, skip_reason FROM clips WHERE id=?",
+            (clip_id,),
+        ).fetchone()
+        if row is None or row["skip_reason"] == "excluded" or not row["path"]:
+            return None
+        clip_path = row["path"]
+        duration = float(row["duration"]) if row["duration"] is not None else 0.0
+        width = int(row["width"]) if row["width"] is not None else 0
+        height = int(row["height"]) if row["height"] is not None else 0
+    finally:
+        conn.close()
+    if not os.path.isfile(clip_path):
+        return None
+    start = max(0.0, tt - 1.0)
+    if start >= duration and duration > 0:
+        start = max(0.0, duration - dd)
+    cache = os.path.join(
+        work_abs, "previews",
+        f"{clip_id:06d}-{int(round(start * 10)):06d}-{int(round(dd * 10)):04d}.mp4",
+    )
+    if os.path.isfile(cache):
+        return cache
+    with _path_lock(cache):
+        if os.path.isfile(cache):
+            return cache
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        scale = "scale=720:-2" if height > width else "scale=-2:720"
+        part = cache + ".part.mp4"
+        hw = list(cut.hwaccel_args())
+        cmd = (
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"] + hw + [
+            "-ss", str(start), "-i", clip_path, "-t", str(dd),
+            "-map", "0:v:0", "-map", "0:a:0?",
+            "-vf", f"{scale},format=yuv420p",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+            part,
+            ]
+        )
+        if hw:
+            cmds = [cmd, cmd[:5] + cmd[5 + len(hw):]]
+        else:
+            cmds = [cmd]
+        ok = False
+        for attempt in cmds:
+            code = _ffmpeg_run(attempt)
+            if code == 0 and os.path.isfile(part) and os.path.getsize(part) > 0:
+                os.replace(part, cache)
+                ok = True
+                break
+            try:
+                if os.path.isfile(part):
+                    os.remove(part)
+            except OSError:
+                pass
+        if not ok:
+            return None
+        return cache
+
+
+def warm_previews(work: str, results: list[dict], *, limit: int = 12) -> threading.Thread:
+    def _warm() -> None:
+        try:
+            done = set()
+            for entry in list(results)[:limit]:
+                try:
+                    if not isinstance(entry, dict):
+                        continue
+                    if "clip_id" not in entry or "src_time" not in entry:
+                        continue
+                    key = (entry["clip_id"], entry["src_time"])
+                    if key in done:
+                        continue
+                    rendered = render_preview(work, entry["clip_id"], entry["src_time"], 8.0)
+                    if rendered is not None:
+                        done.add(key)
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
+    thread = threading.Thread(target=_warm, daemon=True)
+    thread.start()
+    return thread
 
 
 class _StoppableGovernor:
@@ -776,22 +898,11 @@ class DailiesHandler(BaseHTTPRequestHandler):
         self._send_file_with_ranges(fpath, self._media_type(fpath))
 
     def _lock_for(self, cache_path: str) -> threading.Lock:
-        server = self.server
-        with server._ffmpeg_locks_lock:
-            lock = server._ffmpeg_locks.get(cache_path)
-            if lock is None:
-                lock = threading.Lock()
-                server._ffmpeg_locks[cache_path] = lock
-            return lock
+        return _path_lock(cache_path)
 
     def _run_ffmpeg(self, cmd: list[str]) -> int:
         """Run ffmpeg under the global semaphore. Returns returncode or -1."""
-        with self.server._ffmpeg_sem:
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-                return proc.returncode
-            except Exception:
-                return -1
+        return _ffmpeg_run(cmd)
 
     def _handle_frame(self, clip_id: int, qs: dict) -> None:
         server = self.server
@@ -867,64 +978,11 @@ class DailiesHandler(BaseHTTPRequestHandler):
             d = float((qs.get("d") or ["8"])[0])
         except (TypeError, ValueError):
             d = 8.0
-        d = max(1.0, min(30.0, d))
-        conn = db.connect(server.work)
-        try:
-            row = conn.execute(
-                "SELECT path, duration, width, height, skip_reason FROM clips WHERE id=?",
-                (clip_id,),
-            ).fetchone()
-            if row is None or row["skip_reason"] == "excluded" or not row["path"]:
-                self._send_error(404, "not found")
-                return
-            clip_path = row["path"]
-            duration = float(row["duration"]) if row["duration"] is not None else 0.0
-            width = int(row["width"]) if row["width"] is not None else 0
-            height = int(row["height"]) if row["height"] is not None else 0
-        finally:
-            conn.close()
-        if not os.path.isfile(clip_path):
+        path = render_preview(server.work, clip_id, t, d)
+        if path is None:
             self._send_error(404, "not found")
             return
-        start = max(0.0, t - 1.0)
-        if start >= duration and duration > 0:
-            start = max(0.0, duration - d)
-        cache = os.path.join(
-            server.work, "previews",
-            f"{clip_id:06d}-{int(round(start * 10)):06d}-{int(round(d * 10)):04d}.mp4",
-        )
-        if os.path.isfile(cache):
-            self._send_file_with_ranges(cache, "video/mp4")
-            return
-        lock = self._lock_for(cache)
-        with lock:
-            if os.path.isfile(cache):
-                self._send_file_with_ranges(cache, "video/mp4")
-                return
-            os.makedirs(os.path.dirname(cache), exist_ok=True)
-            scale = "scale=720:-2" if height > width else "scale=-2:720"
-            part = cache + ".part.mp4"
-            cmd = [
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", str(start), "-i", clip_path, "-t", str(d),
-                "-map", "0:v:0", "-map", "0:a:0?",
-                "-vf", f"{scale},format=yuv420p",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-                "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
-                part,
-            ]
-            code = self._run_ffmpeg(cmd)
-            if code == 0 and os.path.isfile(part) and os.path.getsize(part) > 0:
-                os.replace(part, cache)
-            else:
-                try:
-                    if os.path.isfile(part):
-                        os.remove(part)
-                except OSError:
-                    pass
-                self._send_error(404, "not found")
-                return
-            self._send_file_with_ranges(cache, "video/mp4")
+        self._send_file_with_ranges(path, "video/mp4")
 
     # -- POST -----------------------------------------------------------
     def do_POST(self) -> None:
@@ -1056,6 +1114,12 @@ class DailiesHandler(BaseHTTPRequestHandler):
         except Exception:
             out["text"] = ""
         self._send_json(200, out)
+        try:
+            results = result.get("results") if isinstance(result, dict) else None
+            if results:
+                warm_previews(server.work, results)
+        except Exception:
+            pass
 
     def _handle_cut(self, body: dict) -> None:
         server = self.server
@@ -1206,9 +1270,9 @@ class DailiesServer(ThreadingHTTPServer):
         self.watch_error = None
         self.watch_stop_requested = False
         self.watch_thread = None
-        self._ffmpeg_sem = threading.BoundedSemaphore(2)
-        self._ffmpeg_locks: dict = {}
-        self._ffmpeg_locks_lock = threading.Lock()
+        self._ffmpeg_sem = _RENDER_SLOTS
+        self._ffmpeg_locks = _FFMPEG_LOCKS
+        self._ffmpeg_locks_lock = _FFMPEG_LOCKS_LOCK
         super().__init__((host, port), DailiesHandler)
 
     def server_close(self) -> None:
