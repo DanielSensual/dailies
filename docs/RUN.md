@@ -40,10 +40,12 @@ Work directory: `/Volumes/NINJVP/_dailies`. Repository: `~/Projects/dailies`. Ev
 6. Start the page and leave it running in its own terminal:
 
    ```bash
-   caffeinate -i python3 -m dailies serve --work /Volumes/NINJVP/_dailies
+   caffeinate -i python3 -m dailies serve --work /Volumes/NINJVP/_dailies --port 8790
    ```
 
-7. Open `http://127.0.0.1:8765/` in Chrome, once, and wait until every tile shows a dim picture (the first visit renders about 1,200 stills, two at a time; a few minutes). Then reload. Full screen (`⌃⌘F`), hide the bookmarks bar, zoom 100%.
+   (Port 8790 because an older `http.server` on this Mac already holds the default 8765.)
+
+7. Open `http://127.0.0.1:8790/` in Chrome, once, and wait until every tile shows a dim picture (the first visit renders about 1,200 stills, two at a time; a few minutes). Then reload. Full screen (`⌃⌘F`), hide the bookmarks bar, zoom 100%.
 
 ## 2. Recording
 
