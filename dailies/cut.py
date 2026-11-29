@@ -1,0 +1,300 @@
+"""Cut an answer into a stringout from the camera originals (brief B8)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+from dailies import db
+
+
+def _escape_lut(path: str) -> str:
+    return path.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'")
+
+
+def plan_cut(conn, answer_id: int, *, pre: float = 1.0, post: float = 4.0, max_items: int = 20,
+             only_verified: bool = False) -> list[dict]:
+    row = conn.execute("SELECT id, result FROM answers WHERE id=?", (answer_id,)).fetchone()
+    if row is None:
+        return []
+    try:
+        payload = json.loads(row["result"])
+    except (TypeError, ValueError):
+        return []
+    results = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(results, list):
+        return []
+
+    def rank_key(item):
+        try:
+            return int(item.get("rank"))
+        except (TypeError, ValueError, AttributeError):
+            return 0
+
+    ordered = sorted(results, key=rank_key)
+    segments: list[dict] = []
+    flat_cache: dict[int, bool] = {}
+
+    for result in ordered:
+        if not isinstance(result, dict):
+            continue
+        verified = result.get("verified")
+        if verified is False:
+            continue
+        if only_verified and verified is not True:
+            continue
+        try:
+            clip_id = int(result.get("clip_id"))
+        except (TypeError, ValueError):
+            continue
+        clip = conn.execute(
+            "SELECT path, relpath, duration, has_audio FROM clips WHERE id=?", (clip_id,)
+        ).fetchone()
+        if clip is None:
+            continue
+        try:
+            src_time = float(result.get("src_time"))
+        except (TypeError, ValueError):
+            continue
+        kind = result.get("kind")
+        if kind == "clip":
+            start = src_time
+            end = start + float(pre) + float(post)
+        else:
+            start = src_time - float(pre)
+            end = src_time + float(post)
+        duration = clip["duration"]
+        if start < 0:
+            start = 0.0
+        if duration is not None and end > float(duration):
+            end = float(duration)
+        end = float(end)
+        start = float(start)
+        if end - start < 1.0:
+            continue
+        if clip_id not in flat_cache:
+            flat = False
+            for log_row in conn.execute("SELECT quality FROM logs WHERE clip_id=?", (clip_id,)).fetchall():
+                quality = log_row["quality"]
+                if quality is None:
+                    continue
+                try:
+                    arr = json.loads(quality)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(arr, list) and "flat_log" in arr:
+                    flat = True
+                    break
+            flat_cache[clip_id] = flat
+        seg = {
+            "clip_id": clip_id,
+            "path": clip["path"],
+            "relpath": clip["relpath"],
+            "start": start,
+            "end": end,
+            "text": result.get("text", ""),
+            "rank": result.get("rank"),
+            "has_audio": bool(clip["has_audio"]),
+            "flat": flat_cache[clip_id],
+        }
+        # Merge with same-clip segments that overlap or come within 1s.
+        while True:
+            hit = None
+            for existing in segments:
+                if existing["clip_id"] != clip_id:
+                    continue
+                if not (seg["start"] > existing["end"] + 1.0 or seg["end"] + 1.0 < existing["start"]):
+                    hit = existing
+                    break
+            if hit is None:
+                break
+            hit["start"] = min(hit["start"], seg["start"])
+            hit["end"] = max(hit["end"], seg["end"])
+            seg = hit
+            # absorb any other segment now close to the widened one
+            other = None
+            for existing in list(segments):
+                if existing is seg:
+                    continue
+                if existing["clip_id"] != clip_id:
+                    continue
+                if not (existing["start"] > seg["end"] + 1.0 or existing["end"] + 1.0 < seg["start"]):
+                    other = existing
+                    break
+            if other is not None:
+                seg["start"] = min(seg["start"], other["start"])
+                seg["end"] = max(seg["end"], other["end"])
+                segments.remove(other)
+            else:
+                break
+        if seg not in segments:
+            segments.append(seg)
+
+    segments.sort(key=lambda s: (s["rank"] if isinstance(s["rank"], (int, float)) else 0))
+    if max_items is not None:
+        segments = segments[: int(max_items)]
+    for s in segments:
+        s["start"] = round(float(s["start"]), 3)
+        s["end"] = round(float(s["end"]), 3)
+    return segments
+
+
+def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, post: float = 4.0,
+        max_items: int = 20, only_verified: bool = False, size: str = "1920x1080",
+        lut: str | None = None) -> dict:
+    abs_work = os.path.abspath(work)
+    conn = db.connect(abs_work)
+    try:
+        segments = plan_cut(conn, answer_id, pre=pre, post=post, max_items=max_items, only_verified=only_verified)
+        qrow = conn.execute("SELECT question FROM answers WHERE id=?", (answer_id,)).fetchone()
+        question = qrow["question"] if qrow is not None else ""
+    finally:
+        conn.close()
+
+    out_path = out if out is not None else os.path.join(abs_work, "cuts", "answer-%d.mp4" % int(answer_id))
+    tmp_dir = os.path.join(abs_work, "cuts", "tmp-%d" % int(answer_id))
+    os.makedirs(tmp_dir, exist_ok=True)
+
+    try:
+        # parse size
+        try:
+            w_str, h_str = size.split("x")
+            width = int(w_str)
+            height = int(h_str)
+        except (ValueError, AttributeError):
+            width, height = 1920, 1080
+            size = "1920x1080"
+
+        rendered: list[tuple[dict, str]] = []
+        skipped: list[dict] = []
+        seg_index = 0
+        for seg in segments:
+            src = seg["path"]
+            if not src or not os.path.isfile(src):
+                skipped.append({"clip_id": seg["clip_id"], "relpath": seg["relpath"], "reason": "source missing"})
+                continue
+            d = round(float(seg["end"]) - float(seg["start"]), 3)
+            vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                  f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=24000/1001"
+                  + (f",lut3d=file={_escape_lut(lut)}" if (lut is not None and seg["flat"]) else "")
+                  + ",format=yuv420p")
+            tmp_out = os.path.join(tmp_dir, "seg-%03d.mp4" % seg_index)
+            seg_index += 1
+            cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                   "-ss", "%.3f" % float(seg["start"]), "-t", "%.3f" % d, "-i", src]
+            if not seg["has_audio"]:
+                cmd += ["-f", "lavfi", "-t", "%.3f" % d, "-i", "anullsrc=r=48000:cl=stereo"]
+                audio_map = "1:a:0"
+            else:
+                audio_map = "0:a:0"
+            cmd += ["-vf", vf, "-map", "0:v:0", "-map", audio_map,
+                    "-t", "%.3f" % d,
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                    "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k",
+                    tmp_out]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            except subprocess.SubprocessError as exc:
+                stderr = getattr(exc, "stderr", "") or str(exc)
+                if isinstance(stderr, bytes):
+                    stderr = stderr.decode("utf-8", "replace")
+                skipped.append({"clip_id": seg["clip_id"], "relpath": seg["relpath"], "reason": stderr[-200:]})
+                continue
+            if proc.returncode != 0:
+                skipped.append({"clip_id": seg["clip_id"], "relpath": seg["relpath"], "reason": (proc.stderr or "")[-200:]})
+                continue
+            rendered.append((seg, tmp_out))
+
+        if not rendered:
+            return {"out": None, "segments": 0, "skipped": len(skipped), "duration": 0.0}
+
+        list_path = os.path.join(tmp_dir, "list.txt")
+        with open(list_path, "w", encoding="utf-8") as f:
+            for _, path in rendered:
+                f.write("file '%s'\n" % os.path.abspath(path))
+
+        part_path = out_path + ".part.mp4"
+        out_dir = os.path.dirname(os.path.abspath(out_path))
+        os.makedirs(out_dir, exist_ok=True)
+        concat_cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                      "-f", "concat", "-safe", "0", "-i", list_path,
+                      "-c", "copy", "-movflags", "+faststart", part_path]
+        proc = subprocess.run(concat_cmd, capture_output=True, text=True, timeout=600)
+        if proc.returncode != 0:
+            # treat all as skipped? spec: ffmpeg call fails skipped.
+            # Keep rendered files failed: mark them skipped
+            if os.path.exists(part_path):
+                try:
+                    os.remove(part_path)
+                except OSError:
+                    pass
+            reason = (proc.stderr or "")[-200:]
+            for seg, _ in rendered:
+                skipped.append({"clip_id": seg["clip_id"], "relpath": seg["relpath"], "reason": reason})
+            return {"out": None, "segments": 0, "skipped": len(skipped), "duration": 0.0}
+        os.replace(part_path, out_path)
+
+        total = 0.0
+        sidecar_segments = []
+        for seg, _ in rendered:
+            d = round(float(seg["end"]) - float(seg["start"]), 3)
+            entry = dict(seg)
+            entry["out_start"] = round(total, 3)
+            sidecar_segments.append(entry)
+            total += d
+        duration = round(total, 3)
+
+        if out_path.endswith(".mp4"):
+            sidecar_path = out_path[:-4] + ".json"
+        else:
+            sidecar_path = out_path + ".json"
+        payload = {
+            "answer_id": int(answer_id),
+            "question": question,
+            "out": out_path,
+            "duration": duration,
+            "segments": sidecar_segments,
+            "skipped": skipped,
+        }
+        with open(sidecar_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+
+        return {"out": out_path, "segments": len(rendered), "skipped": len(skipped), "duration": duration}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def add_parser(subparsers) -> None:
+    parser = subparsers.add_parser("cut", help="Turn an answer into a stringout")
+    parser.add_argument("--work", required=True, help="Work directory")
+    parser.add_argument("--answer", required=True, type=int, help="Answer id")
+    parser.add_argument("--out", default=None, help="Output file")
+    parser.add_argument("--pre", type=float, default=1.0)
+    parser.add_argument("--post", type=float, default=4.0)
+    parser.add_argument("--max", dest="max_items", type=int, default=20)
+    parser.add_argument("--only-verified", action="store_true")
+    parser.add_argument("--size", default="1920x1080")
+    parser.add_argument("--lut", default=None)
+    parser.set_defaults(func=run)
+
+
+def run(args) -> int:
+    result = cut(
+        getattr(args, "work"),
+        int(getattr(args, "answer")),
+        getattr(args, "out", None),
+        pre=float(getattr(args, "pre", 1.0)),
+        post=float(getattr(args, "post", 4.0)),
+        max_items=int(getattr(args, "max_items", 20)) if getattr(args, "max_items", None) is not None else 20,
+        only_verified=bool(getattr(args, "only_verified", False)),
+        size=getattr(args, "size", "1920x1080") or "1920x1080",
+        lut=getattr(args, "lut", None),
+    )
+    if not result["out"]:
+        print(f"cut: answer {int(getattr(args, 'answer'))} not found or nothing could be cut", file=sys.stderr)
+        return 1
+    print(f"cut: {result['segments']} segments, {float(result['duration']):.1f} s -> {result['out']}")
+    return 0
