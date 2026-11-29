@@ -104,14 +104,13 @@ def _reel_worker(job: dict, client, governor) -> dict:
     ref = str(job["ref"])
     try:
         reservation = governor.reserve(
-            "ask", ref, watch.estimate_tokens(float(job["duration"])), 1500)
+            "ask", ref, watch.estimate_tokens(float(job["duration"])) + 600, 1500)
     except (BudgetExceeded, TierExceeded):
         return {"reel_id": reel_id, "budget": True, "reply": None}
     items = job["items"]
     try:
-        reply = client.respond(
-            [{"type": "input_file", "file_id": job["file_id"]},
-             {"type": "input_text", "text": prompts.ask_prompt(items, job["question"])}],
+        reply = client.respond_messages(
+            prompts.followup_messages(job["file_id"], items, prompts.ask_followup(job["question"])),
             max_output_tokens=1500, effort=prompts.EFFORT, schema=prompts.SCHEMA,
             schema_name=prompts.SCHEMA_NAME, cache_key="dailies-r%05d" % reel_id)
     except MetaError as exc:
@@ -441,7 +440,7 @@ def ask(work: str, question: str, *, client=None, governor=None, cap_usd: float 
             worst_usd = 0.0
             cached_usd = 0.0
             for reel in reels_list:
-                t = watch.estimate_tokens(float(reel["duration"]) if reel.get("duration") is not None else 0.0)
+                t = watch.estimate_tokens(float(reel["duration"]) if reel.get("duration") is not None else 0.0) + 600
                 worst_usd += governor_mod.cost(t, 0, 1500)
                 cached_usd += governor_mod.cost(t, t, 300)
             estimate = {"reels": len(reels_list), "worst_usd": float(worst_usd), "cached_usd": float(cached_usd)}

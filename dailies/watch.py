@@ -163,12 +163,30 @@ def store_log(conn, reel_id: int, payload: dict) -> dict:
     return {"clips": n_clips, "moments": n_moments, "quotes": n_quotes, "dropped": dropped}
 
 
-def _watch_one(job: dict, client, governor, max_output_tokens: int) -> dict:
+def _has_speech(payload) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    clips = payload.get("clips")
+    if not isinstance(clips, list):
+        return False
+    for entry in clips:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("speech") in ("some", "lots"):
+            return True
+    return False
+
+
+def _watch_one(job: dict, client, governor, max_output_tokens: int, speech=None) -> dict:
     """Worker: upload + reserve + respond + settle for one reel. No SQLite here."""
     reel_id = int(job["reel_id"])
     path = job["path"]
     file_id = job.get("file_id")
     new_upload = False
+    if speech is None:
+        speech = bool(job.get("speech", True))
+    else:
+        speech = bool(speech)
     if not file_id:
         try:
             file_id = client.upload(path)
@@ -176,14 +194,18 @@ def _watch_one(job: dict, client, governor, max_output_tokens: int) -> dict:
         except Exception as exc:
             return {"reel_id": reel_id, "budget": False, "new_upload": False,
                     "file_id": None, "ledger_id": None, "status": "error",
-                    "reply": None, "error": _error_msg(exc)}
+                    "reply": None, "error": _error_msg(exc),
+                    "speech_budget": False, "speech_attempted": False,
+                    "speech_ledger_id": None, "speech_reply": None, "speech_error": None}
     try:
         reservation = governor.reserve(
             "watch", f"reel:{reel_id}", estimate_tokens(float(job["duration"])), max_output_tokens)
     except (BudgetExceeded, TierExceeded):
         return {"reel_id": reel_id, "budget": True, "new_upload": new_upload,
                 "file_id": file_id, "ledger_id": None, "status": "budget",
-                "reply": None, "error": None}
+                "reply": None, "error": None,
+                "speech_budget": False, "speech_attempted": False,
+                "speech_ledger_id": None, "speech_reply": None, "speech_error": None}
     items = job["items"]
     try:
         reply = client.respond(
@@ -199,13 +221,17 @@ def _watch_one(job: dict, client, governor, max_output_tokens: int) -> dict:
             governor.settle(reservation, None, status="failed", error=err)
         return {"reel_id": reel_id, "budget": False, "new_upload": new_upload,
                 "file_id": file_id, "ledger_id": int(reservation), "status": "error",
-                "reply": None, "error": err}
+                "reply": None, "error": err,
+                "speech_budget": False, "speech_attempted": False,
+                "speech_ledger_id": None, "speech_reply": None, "speech_error": None}
     except Exception as exc:
         err = _error_msg(exc)
         governor.settle(reservation, None, status="unknown", error=err)
         return {"reel_id": reel_id, "budget": False, "new_upload": new_upload,
                 "file_id": file_id, "ledger_id": int(reservation), "status": "error",
-                "reply": None, "error": err}
+                "reply": None, "error": err,
+                "speech_budget": False, "speech_attempted": False,
+                "speech_ledger_id": None, "speech_reply": None, "speech_error": None}
     usage = reply.get("usage") if isinstance(reply, dict) else None
     response_id = reply.get("id") if isinstance(reply, dict) else None
     latency = reply.get("latency") if isinstance(reply, dict) else None
@@ -215,14 +241,60 @@ def _watch_one(job: dict, client, governor, max_output_tokens: int) -> dict:
         status = "ok"
     else:
         status = "invalid"
+    speech_budget = False
+    speech_attempted = False
+    speech_ledger_id = None
+    speech_reply = None
+    speech_error = None
+    if speech and status == "ok" and _has_speech(payload):
+        try:
+            speech_reservation = governor.reserve(
+                "watch", f"reel:{reel_id}:speech",
+                estimate_tokens(float(job["duration"])) + 600, 4000)
+        except (BudgetExceeded, TierExceeded):
+            speech_budget = True
+            return {"reel_id": reel_id, "budget": False, "new_upload": new_upload,
+                    "file_id": file_id, "ledger_id": int(reservation), "status": status,
+                    "reply": reply, "error": None, "speech_budget": True,
+                    "speech_attempted": False, "speech_ledger_id": None,
+                    "speech_reply": None, "speech_error": None}
+        speech_attempted = True
+        speech_ledger_id = int(speech_reservation)
+        try:
+            speech_reply = client.respond_messages(
+                prompts.followup_messages(file_id, items, prompts.speech_followup()),
+                max_output_tokens=4000, effort=prompts.EFFORT, schema=prompts.SCHEMA,
+                schema_name=prompts.SCHEMA_NAME, cache_key="dailies-r%05d" % reel_id)
+        except MetaError as exc:
+            err = _error_msg(exc)
+            if exc.retryable:
+                governor.settle(speech_reservation, None, status="unknown", error=err)
+            else:
+                governor.settle(speech_reservation, None, status="failed", error=err)
+            speech_reply = None
+            speech_error = err
+        except Exception as exc:
+            err = _error_msg(exc)
+            governor.settle(speech_reservation, None, status="unknown", error=err)
+            speech_reply = None
+            speech_error = err
+        else:
+            s_usage = speech_reply.get("usage") if isinstance(speech_reply, dict) else None
+            s_response_id = speech_reply.get("id") if isinstance(speech_reply, dict) else None
+            s_latency = speech_reply.get("latency") if isinstance(speech_reply, dict) else None
+            governor.settle(speech_reservation, s_usage, status="ok",
+                            response_id=s_response_id, latency=s_latency)
+            speech_error = None
     return {"reel_id": reel_id, "budget": False, "new_upload": new_upload,
             "file_id": file_id, "ledger_id": int(reservation), "status": status,
-            "reply": reply, "error": None}
+            "reply": reply, "error": None, "speech_budget": speech_budget,
+            "speech_attempted": speech_attempted, "speech_ledger_id": speech_ledger_id,
+            "speech_reply": speech_reply, "speech_error": speech_error}
 
 
 def watch(work: str, *, client=None, governor=None, cap_usd: float = 9.0, jobs: int = 8,
           limit: int | None = None, max_output_tokens: int = 8000, force: bool = False,
-          retry_invalid: bool = False) -> dict:
+          retry_invalid: bool = False, speech: bool = True) -> dict:
     created_governor = False
     if client is None:
         client = MetaClient()
@@ -268,11 +340,14 @@ def watch(work: str, *, client=None, governor=None, cap_usd: float = 9.0, jobs: 
                 "duration": float(duration) if duration is not None else 0.0,
                 "file_id": file_id,
                 "items": items,
+                "speech": bool(speech),
             })
 
         watched = 0
         invalid = 0
         failed = 0
+        speech_passes = 0
+        lines = 0
         stopped_for_budget = False
         done = 0
         footage_seconds = 0.0
@@ -342,6 +417,101 @@ def watch(work: str, *, client=None, governor=None, cap_usd: float = 9.0, jobs: 
                             payload = reply.get("json") if isinstance(reply, dict) else None
                             if isinstance(payload, dict):
                                 store_log(conn, rid, payload)
+                        if result.get("speech_budget"):
+                            stopped_for_budget = True
+                        if result.get("speech_attempted"):
+                            s_ledger_id = result.get("speech_ledger_id")
+                            s_reply = result.get("speech_reply")
+                            s_error = result.get("speech_error")
+                            if s_error is not None:
+                                p_status = "error"
+                                p_found = 0
+                                p_stored = 0
+                                p_raw = None
+                                p_error = s_error
+                            else:
+                                s_payload = s_reply.get("json") if isinstance(s_reply, dict) else None
+                                if isinstance(s_payload, dict) and isinstance(s_payload.get("hits"), list):
+                                    p_status = "ok"
+                                    p_found = len(s_payload["hits"])
+                                    p_raw = json.dumps(s_payload)
+                                    p_error = None
+                                    by_seq: dict[int, dict] = {}
+                                    for it in job["items"]:
+                                        try:
+                                            by_seq[int(it["seq"])] = it
+                                        except (TypeError, ValueError, KeyError):
+                                            continue
+                                    surviving = []
+                                    for hit in s_payload["hits"]:
+                                        if not isinstance(hit, dict):
+                                            continue
+                                        n = hit.get("n")
+                                        if n is None or isinstance(n, bool):
+                                            continue
+                                        try:
+                                            seq = int(n) - 1
+                                        except (TypeError, ValueError):
+                                            continue
+                                        item = by_seq.get(seq)
+                                        if item is None:
+                                            continue
+                                        t = parse_tc(hit.get("tc"))
+                                        if t is None:
+                                            continue
+                                        text = hit.get("text")
+                                        if not isinstance(text, str) or not text:
+                                            continue
+                                        try:
+                                            reel_start = float(item["reel_start"])
+                                            reel_end = float(item["reel_end"])
+                                            src_start = float(item["src_start"])
+                                            clip_id = int(item["clip_id"])
+                                        except (TypeError, ValueError, KeyError):
+                                            continue
+                                        if t < reel_start - 1.0 or t > reel_end + 1.0:
+                                            continue
+                                        t_clamped = min(max(t, reel_start), reel_end)
+                                        src_time = src_start + (t_clamped - reel_start)
+                                        surviving.append({
+                                            "seq": seq,
+                                            "clip_id": clip_id,
+                                            "reel_time": t_clamped,
+                                            "src_time": src_time,
+                                            "text": text,
+                                        })
+                                    p_stored = len(surviving)
+                                    if surviving:
+                                        conn.execute(
+                                            "DELETE FROM moments WHERE reel_id=? AND kind='quote'",
+                                            (rid,))
+                                        conn.execute(
+                                            "DELETE FROM search WHERE reel_id=? AND kind='quote'",
+                                            (rid,))
+                                        for s in surviving:
+                                            conn.execute(
+                                                "INSERT INTO moments (reel_id, seq, clip_id, kind, reel_time, src_time, text)"
+                                                " VALUES (?,?,?,?,?,?,?)",
+                                                (rid, s["seq"], s["clip_id"], "quote",
+                                                 s["reel_time"], s["src_time"], s["text"]))
+                                            conn.execute(
+                                                "INSERT INTO search (body, kind, clip_id, reel_id, seq, src_time)"
+                                                " VALUES (?,?,?,?,?,?)",
+                                                (s["text"], "quote", s["clip_id"], rid, s["seq"], s["src_time"]))
+                                else:
+                                    p_status = "invalid"
+                                    p_found = 0
+                                    p_stored = 0
+                                    txt = s_reply.get("text") if isinstance(s_reply, dict) else None
+                                    p_raw = txt if isinstance(txt, str) else ("" if txt is None else str(txt))
+                                    p_error = None
+                            conn.execute(
+                                "INSERT OR REPLACE INTO passes (reel_id, name, status, ledger_id, found, stored, raw, error, at)"
+                                " VALUES (?,?,?,?,?,?,?,?,?)",
+                                (rid, "speech", p_status, s_ledger_id, p_found, p_stored, p_raw, p_error, db.now()))
+                            if p_status == "ok":
+                                speech_passes += 1
+                                lines += p_stored
                         conn.commit()
                         done += 1
                         if done % 20 == 0:
@@ -357,6 +527,8 @@ def watch(work: str, *, client=None, governor=None, cap_usd: float = 9.0, jobs: 
             "watched": int(watched),
             "invalid": int(invalid),
             "failed": int(failed),
+            "speech_passes": int(speech_passes),
+            "lines": int(lines),
             "skipped": int(skipped),
             "stopped_for_budget": bool(stopped_for_budget),
             "cost_usd": float(cost_usd),
@@ -381,6 +553,7 @@ def add_parser(subparsers) -> None:
     parser.add_argument("--max-output-tokens", type=int, default=8000, dest="max_output_tokens")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--retry-invalid", action="store_true", dest="retry_invalid")
+    parser.add_argument("--no-speech", action="store_true", dest="no_speech")
     parser.set_defaults(func=run)
 
 
@@ -409,13 +582,14 @@ def run(args) -> int:
             if getattr(args, "max_output_tokens", None) is not None else 8000,
             force=bool(getattr(args, "force", False)),
             retry_invalid=bool(getattr(args, "retry_invalid", False)),
+            speech=not bool(getattr(args, "no_speech", False)),
         )
         spent_total = float(governor.spent())
     finally:
         governor.close()
     print(
         f"watch: {result['watched']} watched, {result['invalid']} invalid, {result['failed']} failed, "
-        f"{result['skipped']} already done | {result['footage_hours']:.2f} h of footage | "
+        f"{result['skipped']} already done | {result.get('lines', 0)} spoken lines | {result['footage_hours']:.2f} h of footage | "
         f"${result['cost_usd']:.4f} this run | ${spent_total:.4f} of ${cap:.2f} spent"
     )
     return 0

@@ -127,9 +127,17 @@ class MetaClient:
     def respond(self, content: list[dict], *, max_output_tokens: int, effort: str = "minimal",
                 schema: dict | None = None, schema_name: str = "result",
                 cache_key: str | None = None, timeout: float = 300) -> dict:
+        return self.respond_messages(
+            [{"type": "message", "role": "user", "content": content}],
+            max_output_tokens=max_output_tokens, effort=effort, schema=schema,
+            schema_name=schema_name, cache_key=cache_key, timeout=timeout)
+
+    def respond_messages(self, messages: list[dict], *, max_output_tokens: int, effort: str = "minimal",
+                         schema: dict | None = None, schema_name: str = "result",
+                         cache_key: str | None = None, timeout: float = 300) -> dict:
         payload: dict = {
             "model": MODEL,
-            "input": [{"type": "message", "role": "user", "content": content}],
+            "input": messages,
             "max_output_tokens": max_output_tokens,
             "reasoning": {"effort": effort},
             "store": False,
