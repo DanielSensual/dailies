@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.tmp/
+.venv/
+*.egg-info/
+build/
+dist/
+.DS_Store
+# never commit footage, proxies, catalogs or private traces
+*.mp4
+*.mov
+*.sqlite
+*.sqlite-*
+trace/private/
+.env
+.env.*

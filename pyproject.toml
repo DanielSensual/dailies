@@ -1,0 +1,18 @@
+[project]
+name = "dailies"
+version = "0.1.0"
+description = "Muse Ember watches every clip you ever shot."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+dailies = "dailies.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["dailies"]
