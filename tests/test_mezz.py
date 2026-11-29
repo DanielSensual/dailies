@@ -108,6 +108,23 @@ class MezzTest(unittest.TestCase):
         r = self.conn.execute("SELECT * FROM mezz WHERE clip_id=?", (self.ids["port"],)).fetchone()
         self.assertIsNone(r)
 
+    def test_unreadable_audio_falls_back_to_silence(self) -> None:
+        # The catalog says this clip has audio but the file has none. It stands in for real camera files whose
+        # audio track yields no packets: the proxy must still be built, with a silent track.
+        self.conn.execute("UPDATE clips SET has_audio=1 WHERE id=?", (self.ids["port"],))
+        self.conn.commit()
+        summary = mezz.build(self.work, jobs=2)
+        self.assertEqual((summary["built"], summary["failed"]), (3, 0))
+        self.check_proxy("port", self.port, (288, 512), "keyframes")
+
+    def test_duration_tolerance(self) -> None:
+        # a 2 fps proxy can run up to half a second longer than its source
+        self.assertTrue(mezz.duration_ok(27.5, 27.101))
+        self.assertTrue(mezz.duration_ok(3.0, 3.0))
+        self.assertTrue(mezz.duration_ok(1000.0, 1009.0))   # 1% on long clips
+        self.assertFalse(mezz.duration_ok(10.0, 10.7))
+        self.assertFalse(mezz.duration_ok(4.0, 8.0))
+
     def test_cli(self) -> None:
         proc = subprocess.run([sys.executable, "-m", "dailies", "mezz", "--work", self.work, "--jobs", "2"],
                               cwd=helpers.REPO, capture_output=True, text=True)
