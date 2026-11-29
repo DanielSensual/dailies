@@ -109,3 +109,60 @@ def watch_prompt(items: list[dict]) -> str:
 def ask_prompt(items: list[dict], question: str) -> str:
     """A follow-up question about a reel that was already watched (answered from the cached read)."""
     return ASK_TEMPLATE.format(count=len(items), lines=clip_lines(items), question=question.strip())
+
+
+# --- Text-only calls used by `dailies ask` -------------------------------------------------
+
+PLAN_NAME = "plan"
+PLAN_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["groups", "kinds", "want"],
+    "properties": {
+        "groups": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+        "kinds": {"type": "array", "items": {"type": "string", "enum": KINDS}},
+        "want": {"type": "string", "enum": ["any", "moments", "quotes", "clips"]},
+    },
+}
+
+PLAN_TEMPLATE = """You turn a film editor's request into a keyword search over footage logs.
+
+Every clip has a log: a one-sentence summary, the setting, the people (by clothing and role), tags, sounds, on-screen text, timed moments (short descriptions of what happens) and timed quotes (spoken lines, word for word). The search matches whole words with stemming, so "dance" also finds "dancing". A group is a set of words that must all appear in the same log entry. An entry matches when any one group matches.
+
+The editor is looking for: {question}
+
+Return:
+- groups: 3 to 8 keyword groups, most specific first. Use the words a logger would have written: concrete nouns and verbs, one to three words per group. Put synonyms in separate groups. If the editor wants something that was said, use words from the likely spoken line.
+- kinds: restrict to these clip kinds only when the request clearly names one (for example "drone shots" means ["drone"]); otherwise an empty list.
+- want: "quotes" for something that was said, "moments" for something that happens, "clips" for whole clips or shots, otherwise "any"."""
+
+JUDGE_NAME = "judge"
+JUDGE_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["picks"],
+    "properties": {"picks": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["id", "why"],
+        "properties": {"id": {"type": "integer"}, "why": {"type": "string"}},
+    }}},
+}
+
+JUDGE_TEMPLATE = """A film editor is looking for: {question}
+
+These are candidate entries from the footage logs, one per line, as: id | kind | what the clip is | the entry
+
+{lines}
+
+Pick the entries that truly match what the editor is looking for, best first, at most {top}. Skip near misses, and skip an entry that repeats a moment you already picked. For each pick return its "id" and "why" in at most 12 words. If nothing matches, return an empty list."""
+
+
+def plan_prompt(question: str) -> str:
+    return PLAN_TEMPLATE.format(question=question.strip())
+
+
+def candidate_lines(candidates: list[dict]) -> str:
+    """Number the candidates from 1: `id | kind | clip summary | entry text`."""
+    return "\n".join(
+        "%d | %s | %s | %s" % (i + 1, c["kind"], (c.get("summary") or "").strip(), (c.get("text") or "").strip())
+        for i, c in enumerate(candidates)
+    )
+
+
+def judge_prompt(question: str, candidates: list[dict], top: int) -> str:
+    return JUDGE_TEMPLATE.format(question=question.strip(), lines=candidate_lines(candidates), top=int(top))

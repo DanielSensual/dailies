@@ -149,6 +149,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
     src_time UNINDEXED,
     tokenize = 'porter unicode61'
 );
+
+CREATE TABLE IF NOT EXISTS answers (
+    id         INTEGER PRIMARY KEY,
+    question   TEXT NOT NULL,
+    mode       TEXT NOT NULL,
+    result     TEXT NOT NULL,
+    cost_usd   REAL NOT NULL DEFAULT 0,
+    created_at TEXT
+);
 """
 
 
