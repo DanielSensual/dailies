@@ -1,11 +1,15 @@
-"""Acceptance tests for the budget governor (brief B4)."""
+"""Acceptance tests for the budget governor (briefs B4 and B12)."""
 
 from __future__ import annotations
 
 import os
+import sqlite3
+import subprocess
 import sys
 import threading
+import time
 import unittest
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -13,11 +17,32 @@ import helpers  # noqa: E402
 from dailies import db, governor  # noqa: E402
 from dailies.governor import BudgetExceeded, Governor, TierExceeded  # noqa: E402
 
+RESERVE_IN_ANOTHER_PROCESS = '''
+import sys
+sys.path.insert(0, sys.argv[1])
+from dailies.governor import BudgetExceeded, Governor
+g = Governor(sys.argv[2], cap_usd=0.027)
+ok = 0
+for i in range(10):
+    try:
+        g.reserve("watch", "%s:%d" % (sys.argv[3], i), est_input_tokens=12_000, max_output_tokens=3_000)
+        ok += 1
+    except BudgetExceeded:
+        pass
+g.close()
+print(ok)
+'''
+
 
 def usage(inp: int, cached: int, out: int, reasoning: int = 0) -> dict:
     return {"input_tokens": inp, "output_tokens": out, "total_tokens": inp + out,
             "input_tokens_details": {"cached_tokens": cached},
             "output_tokens_details": {"reasoning_tokens": reasoning}}
+
+
+def stamp(minutes_ago: float) -> str:
+    """A ledger timestamp (same format as db.now()) from some minutes ago."""
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class GovernorTest(unittest.TestCase):
@@ -118,11 +143,84 @@ class GovernorTest(unittest.TestCase):
         g1.settle(done, usage(12_000, 0, 1_000))
         g1.reserve("watch", "crashed", est_input_tokens=12_000, max_output_tokens=3_000)
         g1.close()
+        # A young reservation may belong to a process that is still running: it stays reserved and keeps counting.
         g2 = Governor(self.work, cap_usd=1.0)
-        self.assertAlmostEqual(g2.reserved(), 0.0)
-        self.assertAlmostEqual(g2.spent(), governor.cost(12_000, 0, 1_000) + 0.0027)
+        self.assertAlmostEqual(g2.reserved(), 0.0027)
+        self.assertAlmostEqual(g2.spent(), governor.cost(12_000, 0, 1_000))
+        self.assertAlmostEqual(g2.remaining(), 1.0 - governor.cost(12_000, 0, 1_000) - 0.0027)
+        g2.close()
+        # Once it is older than stale_after, the next start-up settles it at its full reservation.
+        g3 = Governor(self.work, cap_usd=1.0, stale_after=0)
+        self.assertAlmostEqual(g3.reserved(), 0.0)
+        self.assertAlmostEqual(g3.spent(), governor.cost(12_000, 0, 1_000) + 0.0027)
         orphan = [r for r in self.rows() if r["ref"] == "crashed"][0]
         self.assertEqual(orphan["status"], "unknown")
+        g3.close()
+
+    def test_startup_converts_only_old_reservations(self) -> None:
+        g1 = Governor(self.work, cap_usd=1.0)   # say, a watch run from the command line
+        fresh = g1.reserve("watch", "fresh", est_input_tokens=12_000, max_output_tokens=3_000)
+        old = g1.reserve("watch", "old", est_input_tokens=12_000, max_output_tokens=3_000)
+        conn = db.connect(self.work)
+        conn.execute("UPDATE ledger SET ts=? WHERE id=?", (stamp(minutes_ago=20), old))
+        conn.commit()
+        conn.close()
+        g2 = Governor(self.work, cap_usd=1.0)   # the page starts while that run is busy
+        rows = {r["ref"]: r for r in self.rows()}
+        self.assertEqual(rows["fresh"]["status"], "reserved")
+        self.assertEqual(rows["old"]["status"], "unknown")
+        self.assertAlmostEqual(rows["old"]["cost_usd"], 0.0027)
+        self.assertAlmostEqual(g2.reserved(), 0.0027)
+        self.assertAlmostEqual(g2.spent(), 0.0027)
+        g1.settle(fresh, usage(12_000, 0, 1_000))   # the first process finishes its call normally
+        self.assertAlmostEqual(g2.spent(), 0.0027 + governor.cost(12_000, 0, 1_000))
+        self.assertAlmostEqual(g2.reserved(), 0.0)
+        g1.close()
+        g2.close()
+
+    def test_check_and_insert_is_one_transaction(self) -> None:
+        g = Governor(self.work, cap_usd=0.0054)   # room for exactly two reservations of 0.0027
+        g.reserve("watch", "first", est_input_tokens=12_000, max_output_tokens=3_000)
+        other = sqlite3.connect(db.db_path(self.work), timeout=60, isolation_level=None)
+        other.execute("BEGIN IMMEDIATE")   # another process is in the middle of its own reservation
+        outcome: list[str] = []
+
+        def attempt() -> None:
+            try:
+                g.reserve("watch", "second", est_input_tokens=12_000, max_output_tokens=3_000)
+                outcome.append("reserved")
+            except BudgetExceeded:
+                outcome.append("refused")
+
+        t = threading.Thread(target=attempt)
+        t.start()
+        time.sleep(0.5)   # reserve() must now be waiting for the write lock, not working from a stale total
+        other.execute("INSERT INTO ledger (ts, stage, ref, model, status, est_input_tokens, max_output_tokens,"
+                      " reserved_usd) VALUES (?, 'watch', 'other', 'muse-ember-1.0', 'reserved', 12000, 3000, 0.0027)",
+                      (db.now(),))
+        other.execute("COMMIT")
+        t.join(30)
+        other.close()
+        self.assertEqual(outcome, ["refused"])
+        self.assertAlmostEqual(g.reserved(), 0.0054)
+        g.close()
+
+    def test_processes_cannot_overspend(self) -> None:
+        Governor(self.work, cap_usd=0.027).close()   # room for exactly ten reservations of 0.0027
+        script = os.path.join(self.tmp, "reserve.py")
+        with open(script, "w") as f:
+            f.write(RESERVE_IN_ANOTHER_PROCESS)
+        procs = [subprocess.Popen([sys.executable, script, helpers.REPO, self.work, "p%d" % i],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(6)]
+        counts = []
+        for p in procs:
+            out, err = p.communicate(timeout=120)
+            self.assertEqual(p.returncode, 0, err)
+            counts.append(int(out.strip()))
+        self.assertEqual(sum(counts), 10)
+        g = Governor(self.work, cap_usd=0.027)
+        self.assertLessEqual(g.reserved(), 0.027 + 1e-9)
+        g.close()
 
     def test_threads_cannot_overspend(self) -> None:
         g = Governor(self.work, cap_usd=0.027)  # room for exactly ten reservations of 0.0027

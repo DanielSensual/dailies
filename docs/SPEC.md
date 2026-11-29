@@ -67,3 +67,11 @@ Defined in `dailies/db.py`; that file is the source of truth.
 | seconds | wall time the build took |
 | error | NULL on success, else a short message |
 | built_at | ISO timestamp |
+
+## Scope (brief B11)
+
+The owner of the footage decides what Muse Ember may watch. Rules live in `scope_rules` (`action` = `include` or `exclude`, `pattern` = an absolute file or folder path, or a glob). The last matching rule decides; with at least one include rule the scope is an allowlist. `dailies scope` applies the rules: a clip outside the scope gets `skip_reason = 'excluded'`, duplicates are resolved among in-scope clips only (an own copy is watched even when a client copy of the same file sorts first), and a reel that holds an excluded clip is removed before it can be uploaded. `cli.py` re-applies the rules after every successful `scan`.
+
+### labels
+
+A small hand-checked sample of Ember's claims (`sample` name, `claim` = `summary`, `moment` or `quote`, the clip, the time, the text exactly as logged) and the owner's `verdict` (`right`, `off_time` or `wrong`). Used to publish precision.

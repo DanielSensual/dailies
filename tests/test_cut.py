@@ -127,6 +127,44 @@ class CutTest(unittest.TestCase):
         self.assertGreater(sum(helpers.pixel(out, 1.0, 320, 300)), 60)   # wide clip: untouched
         self.assertLess(sum(helpers.pixel(out, 4.5, 320, 300)), 60)      # tall clip is flat_log: LUT applied
 
+    def test_size_auto_follows_the_majority(self) -> None:
+        tall2_path = helpers.make_clip(os.path.join(self.root, "tall2.mp4"), seconds=6, size="360x640")
+        tall2 = helpers.add_clip_row(self.conn, tall2_path, self.root)
+        portrait = self.answer([result(1, self.tall, 3.0), result(2, tall2, 3.0), result(3, self.wide, 2.0)])
+        segments = cut.plan_cut(self.conn, portrait)
+        self.assertEqual([s["portrait"] for s in segments], [True, True, False])
+        self.assertEqual(cut.auto_size(segments), "1080x1920")
+        summary = cut.cut(self.work, portrait, pre=1.0, post=1.0, size="auto")
+        self.assertEqual(summary["size"], "1080x1920")
+        v = helpers.video_stream(summary["out"])
+        self.assertEqual((int(v["width"]), int(v["height"])), (1080, 1920))
+        with open(summary["out"][:-4] + ".json") as f:
+            self.assertEqual(json.load(f)["size"], "1080x1920")
+        # a tie is landscape; an explicit size is used as given
+        tie = self.answer([result(1, self.tall, 3.0), result(2, self.wide, 2.0)])
+        self.assertEqual(cut.auto_size(cut.plan_cut(self.conn, tie)), "1920x1080")
+        self.assertEqual(cut.auto_size([]), "1920x1080")
+        fixed = cut.cut(self.work, tie, out=os.path.join(self.tmp, "fixed.mp4"), pre=1.0, post=1.0, size="640x360")
+        self.assertEqual(fixed["size"], "640x360")
+
+    def test_label_burns_in_the_source(self) -> None:
+        white_path = helpers.make_mezz(os.path.join(self.root, "white.mp4"), 8.0, color="white")
+        white = helpers.add_clip_row(self.conn, white_path, self.root)
+        aid = self.answer([result(1, white, 3.0)])
+        plain = cut.cut(self.work, aid, out=os.path.join(self.tmp, "plain.mp4"), pre=1.0, post=2.0, size="640x360")
+        labelled = cut.cut(self.work, aid, out=os.path.join(self.tmp, "label.mp4"), pre=1.0, post=2.0,
+                           size="640x360", label=True)
+        self.assertGreater(sum(helpers.pixel(plain["out"], 1.0, 16, 340)), 700)       # white frame
+        self.assertLess(sum(helpers.pixel(labelled["out"], 1.0, 16, 340)), 500)       # under the label's dark box
+        self.assertGreater(sum(helpers.pixel(labelled["out"], 1.0, 320, 100)), 700)   # the rest is untouched
+        with open(labelled["out"][:-4] + ".json") as f:
+            sidecar = json.load(f)
+        self.assertEqual((sidecar["size"], sidecar["label"]), ("640x360", True))
+        with open(plain["out"][:-4] + ".json") as f:
+            self.assertFalse(json.load(f)["label"])
+        self.assertEqual(cut.label_text({"relpath": "trip/DANIEL_0042.MP4", "start": 75.4}), "DANIEL_0042.MP4  01:15")
+        self.assertEqual(cut.label_text({"relpath": "long.mov", "start": 3725.0}), "long.mov  1:02:05")
+
     def test_nothing_to_cut(self) -> None:
         aid = self.answer([result(1, self.gone, 12.0)])
         summary = cut.cut(self.work, aid, size="640x360")

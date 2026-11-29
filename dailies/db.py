@@ -171,6 +171,30 @@ CREATE TABLE IF NOT EXISTS answers (
     cost_usd   REAL NOT NULL DEFAULT 0,
     created_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS scope_rules (
+    id       INTEGER PRIMARY KEY,
+    action   TEXT NOT NULL,
+    pattern  TEXT NOT NULL,
+    note     TEXT,
+    added_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS labels (
+    id        INTEGER PRIMARY KEY,
+    sample    TEXT NOT NULL,
+    claim     TEXT NOT NULL,
+    clip_id   INTEGER NOT NULL REFERENCES clips(id),
+    reel_id   INTEGER,
+    seq       INTEGER,
+    moment_id INTEGER,
+    src_time  REAL,
+    text      TEXT NOT NULL,
+    verdict   TEXT,
+    note      TEXT,
+    marked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS labels_sample ON labels(sample);
 """
 
 
