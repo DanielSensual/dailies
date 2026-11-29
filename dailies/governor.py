@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from datetime import datetime, timedelta, timezone
 
 from dailies import db
 
@@ -31,23 +32,32 @@ def _as_int(value) -> int:
 
 
 class Governor:
-    def __init__(self, work: str, cap_usd: float = 9.00):
+    def __init__(self, work: str, cap_usd: float = 9.00, stale_after: float = 900.0):
         self.work = work
         self.cap_usd = float(cap_usd)
+        self.stale_after = float(stale_after)
         self._lock = threading.Lock()
         db.connect(work).close()
-        self._conn = sqlite3.connect(db.db_path(work), check_same_thread=False)
+        self._conn = sqlite3.connect(db.db_path(work), timeout=60, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA foreign_keys=ON")
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=self.stale_after)).strftime("%Y-%m-%dT%H:%M:%SZ")
         with self._lock:
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA foreign_keys=ON")
-            rows = self._conn.execute("SELECT id, reserved_usd FROM ledger WHERE status='reserved'").fetchall()
-            for r in rows:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
                 self._conn.execute(
-                    "UPDATE ledger SET status='unknown', cost_usd=?, reserved_usd=0 WHERE id=?",
-                    (float(r["reserved_usd"] or 0), int(r["id"])),
+                    "UPDATE ledger SET status='unknown', cost_usd=reserved_usd, reserved_usd=0"
+                    " WHERE status='reserved' AND ts <= ?",
+                    (cutoff,),
                 )
-            self._conn.commit()
+                self._conn.execute("COMMIT")
+            except Exception:
+                try:
+                    self._conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
 
     def _spent_locked(self) -> float:
         row = self._conn.execute("SELECT COALESCE(SUM(cost_usd), 0) AS s FROM ledger").fetchone()
@@ -64,68 +74,92 @@ class Governor:
             raise TierExceeded(f"input estimate {est_input_tokens} exceeds tier limit {MAX_INPUT_TOKENS}")
         worst = cost(est_input_tokens, 0, max_output_tokens)
         with self._lock:
-            if self._spent_locked() + self._reserved_locked() + worst > self.cap_usd + 1e-9:
-                raise BudgetExceeded("budget cap would be exceeded")
-            cur = self._conn.execute(
-                "INSERT INTO ledger (ts, stage, ref, model, status, est_input_tokens, max_output_tokens, reserved_usd)"
-                " VALUES (?,?,?,?,?,?,?,?)",
-                (db.now(), stage, ref, MODEL, "reserved", int(est_input_tokens), int(max_output_tokens), float(worst)),
-            )
-            self._conn.commit()
-            return int(cur.lastrowid)
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if self._spent_locked() + self._reserved_locked() + worst > self.cap_usd + 1e-9:
+                    raise BudgetExceeded("budget cap would be exceeded")
+                cur = self._conn.execute(
+                    "INSERT INTO ledger (ts, stage, ref, model, status, est_input_tokens, max_output_tokens, reserved_usd)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    (db.now(), stage, ref, MODEL, "reserved", int(est_input_tokens), int(max_output_tokens), float(worst)),
+                )
+                self._conn.execute("COMMIT")
+                return int(cur.lastrowid)
+            except Exception:
+                try:
+                    self._conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
 
     def settle(self, reservation_id: int, usage: dict | None, *, status: str = "ok",
                response_id: str | None = None, latency: float | None = None, error: str | None = None) -> float:
         with self._lock:
-            row = self._conn.execute("SELECT * FROM ledger WHERE id=?", (int(reservation_id),)).fetchone()
-            if row is None:
-                raise ValueError(f"unknown reservation {reservation_id}")
-            if status == "ok":
-                u = usage or {}
-                input_tokens = _as_int(u.get("input_tokens", 0))
-                output_tokens = _as_int(u.get("output_tokens", 0))
-                inp_details = u.get("input_tokens_details") or {}
-                out_details = u.get("output_tokens_details") or {}
-                cached_tokens = _as_int(inp_details.get("cached_tokens", 0)) if isinstance(inp_details, dict) else 0
-                reasoning_tokens = _as_int(out_details.get("reasoning_tokens", 0)) if isinstance(out_details, dict) else 0
-                c = cost(input_tokens, cached_tokens, output_tokens)
-                self._conn.execute(
-                    "UPDATE ledger SET status=?, input_tokens=?, cached_tokens=?, output_tokens=?, reasoning_tokens=?,"
-                    " cost_usd=?, reserved_usd=0, response_id=?, latency=?, error=? WHERE id=?",
-                    ("ok", input_tokens, cached_tokens, output_tokens, reasoning_tokens, float(c),
-                     response_id, latency, error, int(reservation_id)),
-                )
-                self._conn.commit()
-                return float(c)
-            elif status == "failed":
-                self._conn.execute(
-                    "UPDATE ledger SET status=?, cost_usd=?, reserved_usd=0, response_id=?, latency=?, error=? WHERE id=?",
-                    ("failed", 0.0, response_id, latency, error, int(reservation_id)),
-                )
-                self._conn.commit()
-                return 0.0
-            elif status == "unknown":
-                c = float(row["reserved_usd"] or 0)
-                self._conn.execute(
-                    "UPDATE ledger SET status=?, cost_usd=?, reserved_usd=0, response_id=?, latency=?, error=? WHERE id=?",
-                    ("unknown", c, response_id, latency, error, int(reservation_id)),
-                )
-                self._conn.commit()
-                return float(c)
-            else:
-                raise ValueError(f"invalid status {status!r}")
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute("SELECT * FROM ledger WHERE id=?", (int(reservation_id),)).fetchone()
+                if row is None:
+                    raise ValueError(f"unknown reservation {reservation_id}")
+                if status == "ok":
+                    u = usage or {}
+                    input_tokens = _as_int(u.get("input_tokens", 0))
+                    output_tokens = _as_int(u.get("output_tokens", 0))
+                    inp_details = u.get("input_tokens_details") or {}
+                    out_details = u.get("output_tokens_details") or {}
+                    cached_tokens = _as_int(inp_details.get("cached_tokens", 0)) if isinstance(inp_details, dict) else 0
+                    reasoning_tokens = _as_int(out_details.get("reasoning_tokens", 0)) if isinstance(out_details, dict) else 0
+                    c = cost(input_tokens, cached_tokens, output_tokens)
+                    self._conn.execute(
+                        "UPDATE ledger SET status=?, input_tokens=?, cached_tokens=?, output_tokens=?, reasoning_tokens=?,"
+                        " cost_usd=?, reserved_usd=0, response_id=?, latency=?, error=? WHERE id=?",
+                        ("ok", input_tokens, cached_tokens, output_tokens, reasoning_tokens, float(c),
+                         response_id, latency, error, int(reservation_id)),
+                    )
+                    self._conn.execute("COMMIT")
+                    return float(c)
+                elif status == "failed":
+                    self._conn.execute(
+                        "UPDATE ledger SET status=?, cost_usd=?, reserved_usd=0, response_id=?, latency=?, error=? WHERE id=?",
+                        ("failed", 0.0, response_id, latency, error, int(reservation_id)),
+                    )
+                    self._conn.execute("COMMIT")
+                    return 0.0
+                elif status == "unknown":
+                    c = float(row["reserved_usd"] or 0)
+                    self._conn.execute(
+                        "UPDATE ledger SET status=?, cost_usd=?, reserved_usd=0, response_id=?, latency=?, error=? WHERE id=?",
+                        ("unknown", c, response_id, latency, error, int(reservation_id)),
+                    )
+                    self._conn.execute("COMMIT")
+                    return float(c)
+                else:
+                    raise ValueError(f"invalid status {status!r}")
+            except Exception:
+                try:
+                    self._conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
 
     def record(self, stage: str, ref: str, *, input_tokens: int, cached_tokens: int, output_tokens: int,
                reasoning_tokens: int = 0, note: str | None = None) -> float:
         c = cost(int(input_tokens), int(cached_tokens), int(output_tokens))
         with self._lock:
-            self._conn.execute(
-                "INSERT INTO ledger (ts, stage, ref, model, status, input_tokens, cached_tokens, output_tokens,"
-                " reasoning_tokens, cost_usd, reserved_usd, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (db.now(), stage, ref, MODEL, "external", int(input_tokens), int(cached_tokens),
-                 int(output_tokens), int(reasoning_tokens), float(c), 0.0, note),
-            )
-            self._conn.commit()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute(
+                    "INSERT INTO ledger (ts, stage, ref, model, status, input_tokens, cached_tokens, output_tokens,"
+                    " reasoning_tokens, cost_usd, reserved_usd, note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (db.now(), stage, ref, MODEL, "external", int(input_tokens), int(cached_tokens),
+                     int(output_tokens), int(reasoning_tokens), float(c), 0.0, note),
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                try:
+                    self._conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
         return float(c)
 
     def spent(self) -> float:
