@@ -70,6 +70,27 @@ CREATE TABLE IF NOT EXISTS reel_items (
     PRIMARY KEY (reel_id, seq)
 );
 CREATE INDEX IF NOT EXISTS reel_items_clip ON reel_items(clip_id);
+
+CREATE TABLE IF NOT EXISTS ledger (
+    id                INTEGER PRIMARY KEY,
+    ts                TEXT NOT NULL,
+    stage             TEXT NOT NULL,
+    ref               TEXT,
+    model             TEXT NOT NULL,
+    status            TEXT NOT NULL,
+    est_input_tokens  INTEGER,
+    max_output_tokens INTEGER,
+    reserved_usd      REAL NOT NULL DEFAULT 0,
+    input_tokens      INTEGER NOT NULL DEFAULT 0,
+    cached_tokens     INTEGER NOT NULL DEFAULT 0,
+    output_tokens     INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens  INTEGER NOT NULL DEFAULT 0,
+    cost_usd          REAL NOT NULL DEFAULT 0,
+    response_id       TEXT,
+    latency           REAL,
+    error             TEXT,
+    note              TEXT
+);
 """
 
 
