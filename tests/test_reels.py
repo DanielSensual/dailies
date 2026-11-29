@@ -193,6 +193,32 @@ class ReelsTest(unittest.TestCase):
         self.assertTrue(bad["error"])
         self.assertIsNone(bad["path"])
 
+    def test_a_long_reel_is_checked_on_its_picture(self) -> None:
+        # Found on the real archive: three reels came out with the picture exactly on plan (95.000 s,
+        # 190 frames) and the sound 0.13 s longer, and the old check on the file's overall duration
+        # rejected them. The burned-in clock lives on the picture, so the picture must match the plan
+        # to 0.1 s; the sound may run a little long.
+        work = os.path.join(self.tmp, "work95")
+        conn = db.connect(work)
+        try:
+            for i in range(5):
+                self.add("z/p%d.mp4" % i, 19.0, "red", conn=conn, work=work)
+            summary = reels.build(work, reel_len=200.0, jobs=1)
+            self.assertEqual((summary["built"], summary["failed"]), (1, 0))
+            row = dict(conn.execute("SELECT * FROM reels").fetchone())
+            self.assertIsNone(row["error"])
+            self.assertAlmostEqual(row["duration"], 95.0)
+            self.assertAlmostEqual(float(helpers.video_stream(row["path"])["duration"]), 95.0, delta=0.1)
+        finally:
+            conn.close()
+
+    def test_picture_and_sound_checks(self) -> None:
+        self.assertTrue(reels.duration_ok(95.0, 95.132, 95.0))     # padded audio is fine
+        self.assertTrue(reels.duration_ok(95.05, None, 95.0))      # no audio stream at all
+        self.assertFalse(reels.duration_ok(95.2, 95.2, 95.0))      # the picture itself is off
+        self.assertFalse(reels.duration_ok(95.0, 96.0, 95.0))      # the sound is a second off
+        self.assertFalse(reels.duration_ok(None, 95.0, 95.0))      # no picture
+
     def test_cli(self) -> None:
         proc = subprocess.run(
             [sys.executable, "-m", "dailies", "reels", "--work", self.work, "--reel-len", "8", "--jobs", "2"],
