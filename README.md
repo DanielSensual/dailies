@@ -80,7 +80,7 @@ Details: `docs/review/rehearsal.md`. The full run on 17.25 hours happens once, o
 
 ## Privacy
 
-The owner decides what Ember may see (`dailies scope`); clips outside the scope are never packed into a reel, never uploaded and never served by the page or the agent tools. Footage never leaves the machine except as the small watch reels sent to the Meta Model API in standard mode. Nothing from the footage is committed here: no video, no proxies, no catalog, no file names. People are described by clothing and role only; Dailies never identifies anyone by face.
+The owner decides what Ember may see (`dailies scope`); clips outside the scope are never packed into a reel, never uploaded and never served by the page or the agent tools. Footage never leaves the machine except as the small watch reels sent to the Meta Model API in standard mode. Nothing from the footage is committed here: no video, no proxies, no catalog. The only footage file names in the repository are the camera's own (`DJI_20260704…`) for the five rehearsal clips the agent used, in its trajectory and in the rehearsal notes. People are described by clothing and role only; Dailies never identifies anyone by face.
 
 ## Run the tests
 
