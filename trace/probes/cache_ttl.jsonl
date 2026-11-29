@@ -1,0 +1,10 @@
+{"ts": "14:44:49", "reel": 3, "q": "someone smiling", "input_tokens": 11221, "cached_tokens": 11005, "output_tokens": 342, "response_id": "resp_6b0c80b1d76f0ab3c16340d7"}
+{"ts": "14:44:51", "reel": 4, "q": "someone smiling", "input_tokens": 11214, "cached_tokens": 0, "output_tokens": 216, "response_id": "resp_6b0c80b30b8b8b458f2148ad"}
+{"ts": "14:44:55", "reel": 5, "q": "someone smiling", "input_tokens": 11221, "cached_tokens": 0, "output_tokens": 286, "response_id": "resp_6b0c80b6850e65ee9bc84981"}
+{"ts": "14:44:57", "reel": 6, "q": "someone smiling", "input_tokens": 11214, "cached_tokens": 0, "output_tokens": 229, "response_id": "resp_6b0c80b9c8fd8a100b964cce"}
+{"ts": "14:48:49", "reel": 3, "q": "a hand gesture", "input_tokens": 11222, "cached_tokens": 11005, "output_tokens": 353, "response_id": "resp_6b0c81a1f184ce49861e4983"}
+{"idle_minutes": 4.0, "reel": 3, "survived": true}
+{"ts": "14:53:48", "reel": 4, "q": "a hand gesture", "input_tokens": 11215, "cached_tokens": 11005, "output_tokens": 361, "response_id": "resp_6b0c82cc25eaf98efa734460"}
+{"idle_minutes": 9.0, "reel": 4, "survived": true}
+{"ts": "15:02:50", "reel": 5, "q": "a hand gesture", "input_tokens": 11222, "cached_tokens": 11005, "output_tokens": 193, "response_id": "resp_6b0c84e93096fb60173d4994"}
+{"idle_minutes": 18.0, "reel": 5, "survived": true}
