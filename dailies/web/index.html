@@ -692,11 +692,22 @@ async function loadLabels() {
   try { labels = (await api("/api/labels?sample=v1")).labels || []; } catch (e) { labels = []; }
   $("#checkBtn").hidden = labels.length === 0;
 }
-function showLabel() {
-  const l = labels[li]; if (!l) return;
+function labelSrc(l) {
   const start = l.claim === "summary" ? l.item_start + 1 : l.src_time;
   const d = l.claim === "summary" ? Math.min(20, Math.max(3, l.item_end - l.item_start)) : 8;
-  const v = $("#chv"); v.src = `/media/preview/${l.clip_id}?t=${start.toFixed(1)}&d=${d.toFixed(1)}`; v.play().catch(() => {});
+  return `/media/preview/${l.clip_id}?t=${start.toFixed(1)}&d=${d.toFixed(1)}`;
+}
+const warmed = new Set();
+function warm(url) {
+  // asking for two bytes makes the server render and cache the clip; the player then starts at once
+  if (warmed.has(url)) return;
+  warmed.add(url);
+  fetch(url, { headers: { Range: "bytes=0-1" } }).catch(() => warmed.delete(url));
+}
+function showLabel() {
+  const l = labels[li]; if (!l) return;
+  const v = $("#chv"); v.src = labelSrc(l); v.play().catch(() => {});
+  [li + 1, li + 2].forEach((k) => { if (labels[k]) warm(labelSrc(labels[k])); });
   $("#ckind").textContent = `${KIND[l.claim] || l.claim} · ${l.relpath} @ ${clockOf(l.src_time)}`;
   $("#cclaim").textContent = l.claim === "quote" ? "“" + l.text + "”" : l.text;
   document.querySelectorAll("#cbtns [data-v]").forEach((b) => {
