@@ -49,6 +49,11 @@ def keyframe_interval(path: str, packets: int = 240) -> float | None:
     return (times[-1] - times[0]) / (len(times) - 1)
 
 
+def duration_ok(proxy_duration: float, source_duration: float) -> bool:
+    """True when the proxy's duration is within max(0.6 s, 1% of the source) of the source."""
+    return abs(proxy_duration - source_duration) <= max(0.6, 0.01 * source_duration)
+
+
 def _output_path(work: str, clip_id: int) -> str:
     return os.path.join(work, "mezz", "%03d" % (clip_id // 1000), "%06d.mp4" % clip_id)
 
@@ -170,10 +175,14 @@ def _build_one(clip: dict, work: str) -> dict:
 
     os.makedirs(os.path.dirname(part), exist_ok=True)
 
-    for method, use_hw in attempts:
+    plan: list[tuple[str, bool, bool]] = [(m, hw, has_audio) for m, hw in attempts]
+    if has_audio:
+        plan += [(m, hw, False) for m, hw in attempts]
+
+    for method, use_hw, attempt_has_audio in plan:
         last_method = method
         cmd = _ffmpeg_cmd(
-            source=source, has_audio=has_audio, width=W, height=H,
+            source=source, has_audio=attempt_has_audio, width=W, height=H,
             duration=src_duration, method=method, use_hwaccel=use_hw, part=part,
         )
         try:
@@ -203,8 +212,7 @@ def _build_one(clip: dict, work: str) -> dict:
         if probed is None:
             last_err = "output does not probe cleanly"[-300:]
             continue
-        tol = max(0.3, 0.01 * src_duration)
-        if abs(probed - src_duration) > tol:
+        if not duration_ok(probed, src_duration):
             last_err = f"duration mismatch: {probed:.3f} vs {src_duration:.3f}"[-300:]
             continue
 
