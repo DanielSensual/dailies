@@ -2,61 +2,85 @@
 
 > Nobody watches their dailies anymore. Ember does.
 
-Dailies points [Muse Ember](https://dev.meta.ai/docs/muse-ember) at a drive full of footage. It watches and listens to every clip, writes a timecoded log, and from then on the footage answers questions and cuts its own selects reels.
+Dailies points [Muse Ember](https://dev.meta.ai/docs/muse-ember) at a drive full of footage. It watches and listens to every clip, writes a timecoded log, and from then on the footage answers questions, cuts its own reels, and works as a tool for other agents.
 
 Built for the Muse Ember Hackathon (Nov 23 – Dec 2, 2026): one person, ten dollars of Meta Model API credit.
 
-**Status: in progress.** Numbers below are filled in as each stage runs on the real drive.
+**Status: in progress.** Everything below runs; the numbers marked *rehearsal* come from a 16-reel set of the owner's footage and will be replaced by the full run's receipt.
 
 ## The problem
 
-Storage got cheap, so people who shoot video keep everything. Attention did not get cheap, so nobody looks at it again. The drive this was built on holds 5,052 video files, 77 hours: camera originals, graded copies, renders, exports. Finding one shot in it means scrubbing by hand.
+Storage got cheap, so people who shoot video keep everything. Attention did not get cheap, so nobody looks at it again. The main drive this was built on holds 5,052 video files, 78 hours, most of it client work. Add the owner's folders on a second drive and a laptop, and 1,145 distinct clips, 17.25 hours, are their own footage: dance nights, talks, trips, music videos. Only those are watched; Dailies is told never to touch the rest. Finding one shot in it meant scrubbing by hand.
 
 Muse Ember reads video and audio natively for $0.10 per million input tokens. At that price it is cheaper to have every clip watched than to keep paying for the hours lost looking for it.
 
 ## What it does
 
 ```
-dailies scan    DRIVE --work W     find every video file, probe it, dedupe         free, local
-dailies mezz    --work W           one small watch proxy per clip                  free, local
-dailies reels   --work W           pack proxies into 3-minute reels with a clock   free, local
-dailies watch   --work W           Ember logs every reel                           Muse Ember
-dailies ask "..." --work W         find moments, then check them on the reel       Muse Ember
-dailies cut     --work W --answer N   cut the answer from the camera originals     free, local
-dailies receipt --work W           what was watched and what it cost               free, local
+dailies scan     DRIVE --work W          find every video file, probe it, dedupe          free, local
+dailies scope    --work W --include DIR  decide what Ember may see (the rest is excluded)  free, local
+dailies mezz     --work W                one small watch proxy per clip                   free, local
+dailies reels    --work W                pack proxies into 3-minute reels with a clock    free, local
+dailies watch    --work W                Ember logs every reel, then every spoken line    Muse Ember
+dailies ask "..." --work W               find moments, then check them on the reel        Muse Ember
+dailies cut      --work W --answer N     cut the answer from the camera originals         free, local
+dailies serve    --work W                the page: watch it happen, ask, play, cut        (uses the above)
+dailies mcp      --work W                the footage as tools for any agent (MCP, stdio)  (uses the above)
+dailies accuracy --work W                timecode checks and a hand-checked sample        free, local
+dailies receipt  --work W                what was watched and what it cost                free, local
 ```
 
 `watch` returns, for every clip: what kind of shot it is, a one-line summary, the setting, who is on camera (by clothing and role, never by name or face), problems an editor should know about, timed moments, and every spoken line with its timecode.
 
-`ask` takes a question in plain words ("the fish being released", "what he says about the pool party"). Ember turns it into keyword groups, the local index returns candidates, Ember picks the real matches, and then Ember looks at those reels again to confirm each one before it is shown.
+`ask` takes a question in plain words ("the fish being released", "what he says about the pool party"). Ember turns it into keyword groups, the local index returns candidates, Ember picks the real matches, and then Ember looks at those reels again to confirm each one before it is shown. With "look again" it puts the question to every watched reel instead, for things the written log can't answer, and shows the price first.
 
-`cut` turns the answer into one playable file, cut from the original camera files.
+`cut` turns an answer into one playable file from the original camera files: portrait when most of the shots are, with an optional burned-in source label.
+
+## The page
+
+`dailies serve` opens a local page (127.0.0.1 only): every clip as a tile, dim until Ember has watched it, amber while it is being watched, lit when its log comes back; a meter that counts the spend in tenths of a cent against the $10; a box to ask the footage; results that play from the camera originals; a button that cuts them; the receipt. It is a way to watch the footage, not a dashboard.
+
+## Agents
+
+`dailies mcp` is an MCP server over stdio with four tools: `find_footage`, `clip_details`, `cut_reel`, `footage_stats`. Each session gets a spending allowance (default five cents) that the budget governor enforces. In the rehearsal, Muse Code running on Muse Ember was given one sentence ("make me a 20-second vertical reel from my Fourth of July beach footage: the fishing first, then the seashells"), searched twice, chose four shots across both answers and cut a 20-second vertical reel, for under a cent. Trajectory: `trace/muse/AGENT.trajectory.json`; how to run it: `docs/AGENT.md`.
 
 ## Three things that make it work on ten dollars
 
-**1. A clock in the corner.** Models are poor at reporting when something happens in a video. So each watch reel has `R00042 02:13` burned into the corner, and Ember is asked to read the time off the picture. A manifest maps every second of every reel back to a source file and a position in it. Each timecode Ember returns is checked against the manifest; one that falls outside its clip is dropped.
+**1. A clock in the corner.** Models are poor at reporting when something happens in a video. So each watch reel has `R00042 02:13` burned into the corner, and Ember is asked to read the time off the picture. A manifest maps every second of every reel back to a source file and a position in it. Each timecode Ember returns is checked against the manifest; one that falls outside its clip is dropped. *Rehearsal:* 376 of 376 timecodes passed.
 
-**2. Reels, not clips.** The median clip on the drive is 11 seconds long. Thousands of tiny requests would waste the budget on overhead, so clips are packed into uniform three-minute reels: about 12,000 input tokens each, the same size every time.
+**2. Reels, not clips.** The median clip is 11 seconds long. Thousands of tiny requests would waste the budget on overhead, so clips are packed into reels of up to three minutes at 512x288, two frames per second, with sound: about 11,500 input tokens for a full reel. A three-minute reel takes three to seven seconds to watch.
 
-**3. Follow-ups that hit the cache.** Ember's cached input price is 1/25 of the normal one, but a second request about the same reel only gets it when it is sent as a continuation of the first: the identical first message, a short assistant turn, then the new instruction. Sent that way, 98.7% of a follow-up's input is served from cache on the very first follow-up (measured; the probe scripts are in `trace/probes/`). Dailies uses this twice: a second pass over each reel that takes down every spoken line, and the verification step in `ask`.
+**3. Follow-ups that hit the cache.** Ember's cached input price is 1/25 of the normal one, but a second request about the same reel only gets it when it is sent as a continuation of the first: the identical first message, a short assistant turn, then the new instruction. Sent that way, 96 to 98 percent of a follow-up's input is served from cache (measured; the probe scripts are in `trace/probes/`). Dailies uses this three times: a second pass over each reel that takes down every spoken line, the check `ask` runs before showing a result, and "look again". *Rehearsal:* a question put to all 16 reels again cost $0.0035 with 97 percent of the input from cache, on cache entries more than an hour old.
+
+## Measured so far (rehearsal)
+
+| | |
+|---|---|
+| watching, with the spoken-lines pass | 7 reels, 0.29 h of footage, $0.0115, 27.5 s ($0.040 per hour) |
+| a question, verified on the reels | $0.0005 – $0.0008, 92–96% of input from cache, 4.5–5.8 s |
+| "look again" over 16 reels | $0.0035, 97% from cache, 9.1 s |
+| the agent making a reel | $0.0049 for its own model calls, about $0.0013 for its searches |
+
+Details: `docs/review/rehearsal.md`. The full run on 17.25 hours happens once, on camera (`docs/RUN.md`).
 
 ## The budget is enforced in code
 
 - `dailies/governor.py` reserves the worst-case price of every request before it is sent and settles the real price after. A request that could push spending past the cap is refused before it leaves the machine. A request whose outcome is unknown (a timeout) is counted at its full reservation.
+- The check and the reservation are one database transaction, so the page, a terminal and an agent can share one work directory without racing past the cap together (a test showed six processes getting twelve reservations where the cap allowed ten before this was fixed).
 - Requests over 190,000 input tokens are refused, because Ember bills requests above 200,000 at three times the rate.
 - `dailies/meta.py` can only call `muse-ember-1.0`. Any other model id raises an error.
-- Every call is a row in a ledger. `dailies receipt` prints it; `trace/` holds the exported copy.
+- Every call is a row in a ledger. Spend made outside a work directory (calibration, the Muse Code build sessions, rehearsals, probes) is imported into it with `tools/import_external.py`, so the cap counts every cent. `dailies receipt` prints the ledger; `trace/` holds the exported copy.
 
 ## Who wrote what
 
 - Everything in this repository was written during the hackathon window. First commit: 2026-11-29. No code from any earlier project is used. Runtime requirements: Python 3.10+ (standard library only) and `ffmpeg`/`ffprobe`.
-- Commits authored by `Muse Code (muse-ember-1.0)` were written by Muse Code running on Muse Ember, one module per brief. The briefs are in `docs/briefs/`, the session logs and exported trajectories in `trace/muse/`, and their cost in `trace/muse-usage.jsonl`.
-- Commits carrying a `Co-Authored-By: Claude` line are the specification (`docs/SPEC.md`), the schema (`dailies/db.py`), the prompts (`dailies/prompts.py`), the acceptance tests, the briefs, and the probe scripts.
+- Commits authored by `Muse Code (muse-ember-1.0)` were written by Muse Code running on Muse Ember, one module per brief. The briefs are in `docs/briefs/`, the session logs and exported trajectories in `trace/muse/`, and their cost in `trace/muse-usage.jsonl`. One exception in how it was committed: Muse Code wrote `dailies/serve.py` (brief B15) but its sandbox could not open a network socket to run the server's tests, so it did not commit; the director ran the tests outside the sandbox and committed the file unchanged, under Muse Code's name, with that explanation in the commit message.
+- Commits carrying a `Co-Authored-By: Claude` line are the specification (`docs/SPEC.md`), the schema (`dailies/db.py`), the CLI shell (`dailies/cli.py`), the prompts (`dailies/prompts.py`), the acceptance tests, the briefs, the page (`dailies/web/index.html`), the tools in `tools/`, the probe scripts and the review notes in `docs/review/`.
 - Every model call the product makes goes to `muse-ember-1.0`.
 
 ## Privacy
 
-Footage never leaves the machine except as the small watch reels sent to the Meta Model API in standard mode. Nothing from the footage is committed here: no video, no proxies, no catalog, no file names. People are described by clothing and role only; Dailies never identifies anyone by face.
+The owner decides what Ember may see (`dailies scope`); clips outside the scope are never packed into a reel, never uploaded and never served by the page or the agent tools. Footage never leaves the machine except as the small watch reels sent to the Meta Model API in standard mode. Nothing from the footage is committed here: no video, no proxies, no catalog, no file names. People are described by clothing and role only; Dailies never identifies anyone by face.
 
 ## Run the tests
 
@@ -64,4 +88,4 @@ Footage never leaves the machine except as the small watch reels sent to the Met
 python3 -m unittest discover -s tests -v
 ```
 
-They need `ffmpeg` and make no network calls.
+155 tests, about two minutes. They need `ffmpeg`, make no network calls, and a few of them start a local server on 127.0.0.1.

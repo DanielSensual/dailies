@@ -6,7 +6,7 @@ Work directory: `/Volumes/NINJVP/_dailies`. Repository: `~/Projects/dailies`. Ev
 
 ## 0. The day before
 
-- [ ] All tests pass: `python3 -m unittest discover -s tests` (about four minutes, no network).
+- [ ] All tests pass: `python3 -m unittest discover -s tests` (155 tests, about two minutes, no network).
 - [ ] The rehearsal on `/Volumes/NINJVP/_dailies_rehearsal` went through: page, watch, ask, cut, receipt (see `docs/review/rehearsal.md`).
 - [ ] Both drives plugged in and mounted: `NINJVP` and `Extreme SSD`. The scope includes folders on both and in `~/Movies`.
 

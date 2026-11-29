@@ -14,6 +14,10 @@ Briefs B11 to B16. Every module was written by Muse Code on `muse-ember-1.0` fro
 - **Rehearsal directory.** The bake-off set's reels 11–14 belong to the cache-lifetime probe that was still running (follow-ups at 30, 60, 120 and 180 minutes). Watching them again would refresh their cache and spoil the measurement, so rehearsals use `/Volumes/NINJVP/_dailies_rehearsal`: a copy of the bake-off catalog without reels 12–14 and with an empty ledger, sharing the same media files. Its spend is imported like the bake-off's (`--ledger-db`).
 - **Scope rules are the record.** The hand-applied scope from the planning session (`scope.json`, `scope_roots.txt` in the work directory) is now a list of rules in the catalog's `scope_rules` table; `dailies scope` lists them.
 
+- **Three reels failed on real footage, and the check was wrong, not the reels.** `reels` built 512 of 515; the other three were rejected for a 0.13–0.20 s "duration mismatch". Re-rendering one showed the picture exactly on plan (95.000 s, 190 frames) and only the sound 0.132 s long. The burned-in clock lives on the picture, so B17 checks the video stream to 0.1 s and lets the sound run up to 0.5 s long. All 515 then built.
+- **Too slow to show.** The rehearsal (`docs/review/rehearsal.md`) found a 7-shot cut took 76 s and each preview about 15 s, because the 4K HEVC originals were decoded in software. B18: hardware decoding with a software fallback (measured 4–6 times faster), previews of an answer rendered right after it is shown, and a label that fits a portrait canvas.
+- **The scope became rules.** The planning session's hand-applied scope was turned into 28 include rules (dry run first: nothing newly included, nothing removed). Applying them moved 179 out-of-scope duplicates to `excluded` and brought back 2 own clips (segments of a dance video) that had been marked duplicates of byte-identical copies in an excluded folder. They were proxied and reeled: 1,145 clips, 17.25 h, 516 reels.
+
 ## Cost of this round's build
 
 | brief | module | calls | cost |
@@ -24,6 +28,8 @@ Briefs B11 to B16. Every module was written by Muse Code on `muse-ember-1.0` fro
 | B14 | accuracy | 8 | $0.0167 |
 | B15 | serve | 17 | $0.0408 |
 | B16 | mcp | 8 | $0.0200 |
-| | **total** | **77** | **$0.1246** |
+| B17 | reels picture check | 11 | $0.0140 |
+| B18 | speed (cut and serve) | 38 | $0.0302 |
+| | **total** | **126** | **$0.1688** |
 
-From `trace/muse-usage.jsonl` (token counts from each session's own usage events, priced at Muse Ember's list rates).
+From `trace/muse-usage.jsonl` (token counts from each session's own usage events, priced at Muse Ember's list rates). The agent demo's two Muse Code sessions ($0.0092) are counted there too, under `AGENT`.
