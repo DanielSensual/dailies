@@ -12,7 +12,7 @@ Work directory: `/Volumes/NINJVP/_dailies`. Repository: `~/Projects/dailies`. Ev
 
 ## 1. Before recording (about 15 minutes, free)
 
-1. Close everything heavy. No other ffmpeg job, no dev server, no browser automation. Keep the Mac awake: every long command below already runs under `caffeinate -i`.
+1. Close everything heavy. No other ffmpeg job, no dev server, no browser automation. Keep the Mac awake: every long command below already runs under `caffeinate -i`. Port 8790 must be free: `lsof -nP -iTCP:8790 -sTCP:LISTEN` should print nothing. If it shows the rehearsal page (`dailies serve --work /Volumes/NINJVP/_dailies_rehearsal`), stop it with `kill <PID>`.
 2. Load the key into this terminal only:
 
    ```bash
