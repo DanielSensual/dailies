@@ -86,6 +86,18 @@ class ReceiptTest(unittest.TestCase):
         self.assertAlmostEqual(d["cached_share"], 1_138_000 / 1_482_500)
         self.assertEqual(d["models"], ["muse-ember-1.0"])
 
+    def test_imported_rows_count_the_calls_they_stand_for(self) -> None:
+        g = Governor(self.work, cap_usd=9.0)
+        g.record("ask", "ext:_dailies_demo:ask", input_tokens=10_000, cached_tokens=0, output_tokens=0,
+                 note="775 ask calls in _dailies_demo")
+        g.record("build", "ext:muse:B2", input_tokens=1_000, cached_tokens=0, output_tokens=0,
+                 note="Muse Code session, 9 model calls")
+        g.close()
+        d = receipt.gather(self.work, cap_usd=9.0)
+        calls = {s["stage"]: s["calls"] for s in d["stages"]}
+        self.assertEqual((calls["ask"], calls["build"]), (776, 10))
+        self.assertEqual(d["calls"], 7 + 775 + 9)
+
     def test_text_receipt(self) -> None:
         text = receipt.render_text(receipt.gather(self.work, cap_usd=9.0))
         lines = text.splitlines()

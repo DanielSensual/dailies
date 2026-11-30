@@ -76,7 +76,8 @@ def main() -> int:
                 "SELECT stage, COUNT(*) calls, SUM(input_tokens) input_tokens, SUM(cached_tokens) cached_tokens,"
                 " SUM(output_tokens) output_tokens, SUM(reasoning_tokens) reasoning_tokens, SUM(cost_usd) cost"
                 f" FROM ledger WHERE {where} GROUP BY stage", (since,) if since else ()):
-            entries.append(("bakeoff", PREFIX + f"{name}:{row['stage']}", dict(row),
+            # rows from a copy of this work dir keep their stage (ask, watch); other dirs were bake-offs
+            entries.append((row["stage"] if since else "bakeoff", PREFIX + f"{name}:{row['stage']}", dict(row),
                             f"{row['calls']} {row['stage']} calls in {name}"))
         other.close()
     for path in args.usage_jsonl:

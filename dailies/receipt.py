@@ -5,12 +5,16 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
 import sys
 
 from dailies import db
 
 BUDGET_USD = 10.0
 WIDTH = 44
+
+
+_CALLS_RE = re.compile(r"(\d+) (?:[a-z]+ )?calls\b")
 
 
 def gather(work: str, cap_usd: float = 9.0) -> dict:
@@ -39,8 +43,8 @@ def gather(work: str, cap_usd: float = 9.0) -> dict:
         lines = int(one("SELECT COUNT(*) FROM moments WHERE kind = 'quote'") or 0)
 
         rows = conn.execute(
-            "SELECT stage, model, ts, input_tokens, cached_tokens, output_tokens, reasoning_tokens, cost_usd"
-            " FROM ledger WHERE status != 'reserved' ORDER BY id ASC"
+            "SELECT stage, model, ts, input_tokens, cached_tokens, output_tokens, reasoning_tokens, cost_usd,"
+            " status, note FROM ledger WHERE status != 'reserved' ORDER BY id ASC"
         ).fetchall()
 
         stages: list[dict] = []
@@ -64,6 +68,12 @@ def gather(work: str, cap_usd: float = 9.0) -> dict:
             outp = int(r["output_tokens"] or 0)
             reason = int(r["reasoning_tokens"] or 0)
             cost = float(r["cost_usd"] or 0)
+            # An imported (external) row stands for many calls; its note says how many.
+            n_calls = 1
+            if r["status"] == "external":
+                m = _CALLS_RE.search(str(r["note"] or ""))
+                if m:
+                    n_calls = int(m.group(1))
 
             entry = by_stage.get(stage)
             if entry is None:
@@ -79,14 +89,14 @@ def gather(work: str, cap_usd: float = 9.0) -> dict:
                 by_stage[stage] = entry
                 stages.append(entry)
 
-            entry["calls"] += 1
+            entry["calls"] += n_calls
             entry["input_tokens"] += inp
             entry["cached_tokens"] += cached
             entry["output_tokens"] += outp
             entry["reasoning_tokens"] += reason
             entry["cost_usd"] += cost
 
-            calls += 1
+            calls += n_calls
             input_tokens += inp
             cached_tokens += cached
             output_tokens += outp
