@@ -25,6 +25,8 @@ Work directory: `/Volumes/NINJVP/_dailies`. Repository: `~/Projects/dailies`. Ev
    python3 tools/muse_usage.py && python3 tools/import_external.py --work /Volumes/NINJVP/_dailies --calibration trace/calibration.jsonl --muse trace/muse-usage.jsonl --ledger-db /Volumes/NINJVP/_dailies_bakeoff/catalog.sqlite --ledger-db /Volumes/NINJVP/_dailies_rehearsal/catalog.sqlite --usage-jsonl trace/probes/cache_ttl.jsonl --usage-jsonl trace/probes/cache_ttl_continuation.jsonl
    ```
 
+   After the run, the demo set is a copy of this catalog (`/Volumes/NINJVP/_dailies_demo`). Add `--ledger-db "/Volumes/NINJVP/_dailies_demo/catalog.sqlite@2026-11-30T19:39:00Z"` so only what was spent there after the copy is counted.
+
    The last line reads `ledger total $X of $9.00`. Open dev.meta.ai → Usage, filter to Muse Ember: the two numbers should agree to within a cent (the Usage page can lag by some minutes). If they disagree by more, stop and find out why before spending anything.
 
 4. Check what Ember is allowed to see:

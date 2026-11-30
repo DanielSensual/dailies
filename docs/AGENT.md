@@ -12,6 +12,8 @@ cd /Volumes/NINJVP/_dailies_agent && git init -q && muse mcp add dailies --proje
 
 To point the agent at the real archive after the recorded run, change `--work` in `.mcp.json` to `/Volumes/NINJVP/_dailies`.
 
+The launcher was later moved to a script (`/Volumes/NINJVP/_dailies_agent/dailies-mcp.sh`) that reads the key from the env file itself. For the Nov 30 demo it runs `python3 -m dailies mcp --work /Volumes/NINJVP/_dailies_demo --allowance 0.05 --lut <the owner's S-Log3 LUT>`, so the agent sees only the demo set and its cuts come out graded. The request, what the agent did and what it cost are in the README; the trajectory is `trace/muse/AGENT-kitchen.trajectory.json`.
+
 `--allowance 0.05` is a hard limit on what the agent can spend through the tools in one session: the MCP server sets its governor's cap to "spent so far + 5 cents". Muse Code's own model calls are billed to the same key and are counted afterwards from its session log (`tools/muse_usage.py`), so the run also sets `--max-model-steps`.
 
 ## Run
