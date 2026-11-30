@@ -51,6 +51,28 @@ class CutTest(unittest.TestCase):
         self.conn.commit()
         return int(cur.lastrowid)
 
+    def test_camera_metadata_decides_which_clips_get_the_lut(self) -> None:
+        # Sony writes <stem>M01.XML beside each clip; the gamma in it beats Ember's flag either way
+        def sidecar(path, gamma):
+            with open(os.path.splitext(path)[0] + "M01.XML", "w") as f:
+                f.write('<NonRealTimeMeta><AcquisitionRecord><Group name="CameraUnitMetadataSet">'
+                        f'<Item name="CaptureGammaEquation" value="{gamma}"/></Group></AcquisitionRecord>'
+                        '</NonRealTimeMeta>')
+        self.assertIsNone(cut.sony_gamma(self.wide_path))
+        sidecar(self.wide_path, "s-log3-cine")   # Ember only said "shaky"
+        sidecar(self.tall_path, "rec709")        # Ember said "flat_log"
+        self.assertEqual(cut.sony_gamma(self.wide_path), "s-log3-cine")
+        aid = self.answer([result(1, self.wide, 2.0), result(2, self.tall, 1.0)])
+        flat = {s["clip_id"]: s["flat"] for s in cut.plan_cut(self.conn, aid)}
+        self.assertEqual(flat, {self.wide: True, self.tall: False})
+
+    def test_lut_skips_other_makes_without_camera_metadata(self) -> None:
+        # a LUT for S-Log3 must not land on, say, a drone's flat profile that Ember flagged
+        self.conn.execute("UPDATE clips SET make='DJI' WHERE id=?", (self.tall,))
+        self.conn.commit()
+        aid = self.answer([result(1, self.tall, 1.0)])
+        self.assertEqual([s["flat"] for s in cut.plan_cut(self.conn, aid)], [False])
+
     def test_plan_pads_clamps_merges_and_skips(self) -> None:
         aid = self.answer([
             result(1, self.wide, 2.0, text="first"),

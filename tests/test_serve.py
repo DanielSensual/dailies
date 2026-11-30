@@ -196,6 +196,21 @@ class ServeTest(unittest.TestCase):
 
     # --- state ------------------------------------------------------------------------------
 
+    def test_state_after_scope_narrowed(self) -> None:
+        # the owner narrows the scope after the watch: the wave clip in watched reel 1 drops out
+        self.conn.execute("UPDATE clips SET skip_reason='excluded' WHERE id=?", (self.wave,))
+        self.conn.commit()
+        g = Governor(self.work, cap_usd=9.0)
+        g.record("watch", "reel:1", input_tokens=100_000, cached_tokens=0, output_tokens=0)  # $0.01
+        g.record("watch", "reel:7", input_tokens=200_000, cached_tokens=0, output_tokens=0)  # $0.02, not shown
+        g.close()
+        _, state = self.get_json("/api/state")
+        t, s = state["totals"], state["spend"]
+        self.assertEqual((t["clips"], t["reels"], t["reels_watched"]), (2, 2, 1))
+        self.assertAlmostEqual(t["hours_watched"], 6.0 / 3600, places=4)   # the fish clip only
+        self.assertAlmostEqual(s["watch_usd"], 0.01)                        # spend on reels still shown
+        self.assertAlmostEqual(s["spent_usd"], 0.08)                        # the meter keeps every cent
+
     def test_state(self) -> None:
         status, state = self.get_json("/api/state")
         self.assertEqual(status, 200)

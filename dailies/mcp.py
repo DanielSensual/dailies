@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 from dailies import ask as ask_mod
@@ -596,6 +597,7 @@ class McpServer:
                 max_items=max_items,
                 pre=pre,
                 post=post,
+                lut=getattr(self, "lut", None),
             )
         except Exception as exc:
             return _tool_error(str(exc) or type(exc).__name__)
@@ -664,6 +666,7 @@ def add_parser(subparsers) -> None:
     parser.add_argument("--work", required=True, help="Work directory")
     parser.add_argument("--cap", type=float, default=9.0)
     parser.add_argument("--allowance", type=float, default=0.05)
+    parser.add_argument("--lut", default=None, help="A .cube LUT that cut_reel applies to log footage")
     parser.set_defaults(func=run)
 
 
@@ -672,6 +675,9 @@ def run(args) -> int:
     cap = float(getattr(args, "cap", 9.0))
     allowance = float(getattr(args, "allowance", 0.05))
     server = McpServer(work, cap_usd=cap, allowance_usd=allowance)
+    lut = getattr(args, "lut", None)
+    if lut and os.path.isfile(lut):
+        server.lut = os.path.abspath(lut)
     try:
         print(f"mcp: dailies ready on stdio, allowance ${allowance}", file=sys.stderr)
         server.serve(sys.stdin, sys.stdout)

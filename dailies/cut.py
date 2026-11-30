@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,25 @@ from dailies import db
 from dailies.reels import FONT_PATHS
 
 _HWACCEL_ARGS: list[str] | None = None
+
+_GAMMA_RE = re.compile(r'CaptureGammaEquation"\s+value="([^"]+)"')
+
+
+def sony_gamma(path: str | None) -> str | None:
+    """The gamma a Sony camera recorded for this clip ("s-log3-cine", "rec709", ...), read from
+    the <stem>M01.XML sidecar it writes next to every clip. None when there is no sidecar."""
+    if not path:
+        return None
+    xml = os.path.splitext(path)[0] + "M01.XML"
+    if not os.path.isfile(xml):
+        return None
+    try:
+        with open(xml, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read(262144)
+    except OSError:
+        return None
+    m = _GAMMA_RE.search(text)
+    return m.group(1).strip().lower() if m else None
 
 
 def hwaccel_args() -> list[str]:
@@ -137,6 +157,17 @@ def plan_cut(conn, answer_id: int, *, pre: float = 1.0, post: float = 4.0, max_i
                 if isinstance(arr, list) and "flat_log" in arr:
                     flat = True
                     break
+            # The camera's own record beats the model's eye: Sony writes the gamma of every
+            # clip into a sidecar XML. Without one, a LUT made for S-Log3 is only applied to
+            # Sony footage (or footage of unknown make) that Ember flagged as flat.
+            gamma = sony_gamma(clip["path"])
+            if gamma is not None:
+                flat = gamma.startswith("s-log3")
+            else:
+                make_row = conn.execute("SELECT make FROM clips WHERE id=?", (clip_id,)).fetchone()
+                make = (make_row["make"] or "").strip().lower() if make_row is not None else ""
+                if make and make != "sony":
+                    flat = False
             flat_cache[clip_id] = flat
         try:
             portrait = int(clip["height"]) > int(clip["width"])
@@ -249,9 +280,11 @@ def cut(work: str, answer_id: int, out: str | None = None, *, pre: float = 1.0, 
                 label_filter = (f",drawtext={font_part}:textfile={_escape_lut(label_path)}"
                                  f":x=24:y=h-th-24:fontsize={label_fontsize(width, height)}:fontcolor=white"
                                  f":box=1:boxcolor=black@0.6:boxborderw=10")
-            vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                  f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=24000/1001"
-                  + (f",lut3d=file={_escape_lut(lut)}" if (lut is not None and seg["flat"]) else "")
+            # The LUT goes on after scaling (a 4K frame costs four times as much) and before the
+            # padding, so the bars stay black.
+            vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease"
+                  + (f",lut3d=file={_escape_lut(lut)}:interp=tetrahedral" if (lut is not None and seg["flat"]) else "")
+                  + f",pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=24000/1001"
                   + label_filter
                   + ",format=yuv420p")
             tmp_out = os.path.join(tmp_dir, "seg-%03d.mp4" % seg_index)

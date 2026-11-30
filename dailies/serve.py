@@ -612,20 +612,48 @@ class DailiesHandler(BaseHTTPRequestHandler):
 
             clips_n = int(_one("SELECT COUNT(*) FROM clips WHERE skip_reason IS NULL"))
             hours = float(_one("SELECT COALESCE(SUM(duration),0) FROM clips WHERE skip_reason IS NULL")) / 3600.0
-            reels_n = int(_one("SELECT COUNT(*) FROM reels WHERE path IS NOT NULL AND error IS NULL"))
-            reels_watched = int(_one("SELECT COUNT(*) FROM watches WHERE status='ok'"))
-            hours_watched = float(
-                _one(
-                    "SELECT COALESCE(SUM(r.duration),0) FROM watches w "
-                    "JOIN reels r ON r.id = w.reel_id WHERE w.status='ok'"
+            # A scope narrowed after watching leaves reels whose clips are now excluded. Their
+            # spend stays in the ledger (and in the meter), but the counts and the price per
+            # hour shown here only cover footage that is still in scope.
+            narrowed = int(_one(
+                "SELECT COUNT(*) FROM reel_items ri JOIN clips c ON c.id = ri.clip_id"
+                " WHERE c.skip_reason IS NOT NULL"
+            )) > 0
+            if not narrowed:
+                reels_n = int(_one("SELECT COUNT(*) FROM reels WHERE path IS NOT NULL AND error IS NULL"))
+                reels_watched = int(_one("SELECT COUNT(*) FROM watches WHERE status='ok'"))
+                hours_watched = float(
+                    _one(
+                        "SELECT COALESCE(SUM(r.duration),0) FROM watches w "
+                        "JOIN reels r ON r.id = w.reel_id WHERE w.status='ok'"
+                    )
+                ) / 3600.0
+                watch_usd = float(
+                    _one("SELECT COALESCE(SUM(cost_usd),0) FROM ledger WHERE stage='watch' AND status!='reserved'")
                 )
-            ) / 3600.0
+            else:
+                live = ("EXISTS (SELECT 1 FROM reel_items ri JOIN clips c ON c.id = ri.clip_id"
+                        " WHERE ri.reel_id = {r} AND c.skip_reason IS NULL)")
+                reels_n = int(_one(
+                    "SELECT COUNT(*) FROM reels r WHERE r.path IS NOT NULL AND r.error IS NULL AND "
+                    + live.format(r="r.id")
+                ))
+                reels_watched = int(_one(
+                    "SELECT COUNT(*) FROM watches w WHERE w.status='ok' AND " + live.format(r="w.reel_id")
+                ))
+                hours_watched = float(_one(
+                    "SELECT COALESCE(SUM(ri.reel_end - ri.reel_start),0) FROM watches w"
+                    " JOIN reel_items ri ON ri.reel_id = w.reel_id JOIN clips c ON c.id = ri.clip_id"
+                    " WHERE w.status='ok' AND c.skip_reason IS NULL"
+                )) / 3600.0
+                watch_usd = float(_one(
+                    "SELECT COALESCE(SUM(l.cost_usd),0) FROM ledger l"
+                    " WHERE l.stage='watch' AND l.status!='reserved' AND l.ref IN"
+                    " (SELECT 'reel:' || w.reel_id FROM watches w WHERE " + live.format(r="w.reel_id") + ")"
+                ))
             clips_logged = int(_one("SELECT COUNT(DISTINCT clip_id) FROM logs"))
             moments_n = int(_one("SELECT COUNT(*) FROM moments WHERE kind='moment'"))
             lines_n = int(_one("SELECT COUNT(*) FROM moments WHERE kind='quote'"))
-            watch_usd = float(
-                _one("SELECT COALESCE(SUM(cost_usd),0) FROM ledger WHERE stage='watch' AND status!='reserved'")
-            )
             calls = int(_one("SELECT COUNT(*) FROM ledger WHERE status!='reserved'"))
             # reels dict
             reels_dict: dict = {}
@@ -1159,7 +1187,7 @@ class DailiesHandler(BaseHTTPRequestHandler):
         try:
             result = cut_mod.cut(
                 server.work, aid, size=size, label=label, only_verified=only_verified,
-                max_items=max_items, pre=pre, post=post,
+                max_items=max_items, pre=pre, post=post, lut=getattr(server, "lut", None),
             )
         except Exception as exc:
             self._send_error(500, str(exc) or "cut failed")
@@ -1299,6 +1327,9 @@ def add_parser(subparsers) -> None:
     parser.add_argument("--host", default="127.0.0.1", help="Bind host")
     parser.add_argument("--port", type=int, default=8765, help="Bind port")
     parser.add_argument("--cap", type=float, default=9.0, help="Spend cap in USD")
+    parser.add_argument("--lut", default=None,
+                        help="A .cube LUT that cuts apply to log footage (S-Log3 by the camera's own "
+                             "metadata, or flagged flat by Ember)")
     parser.set_defaults(func=run)
 
 
@@ -1323,7 +1354,14 @@ def run(args) -> int:
     except (TypeError, ValueError):
         cap = 9.0
     server = make_server(work, host=host, port=port, client=client, cap_usd=cap)
-    print(f"serve: http://{host}:{port}/  (work: {work})", flush=True)
+    lut = getattr(args, "lut", None)
+    if lut:
+        if not os.path.isfile(lut):
+            print(f"serve: LUT not found: {lut}", file=sys.stderr)
+            return 2
+        server.lut = os.path.abspath(lut)
+    print(f"serve: http://{host}:{port}/  (work: {work})" + (f"  (LUT: {os.path.basename(lut)})" if lut else ""),
+          flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
