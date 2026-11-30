@@ -366,8 +366,10 @@ def ask(work: str, question: str, *, client=None, governor=None, cap_usd: float 
                                 if is_near:
                                     continue
                                 clip_row = conn.execute(
-                                    "SELECT path, relpath, duration FROM clips WHERE id=?",
+                                    "SELECT path, relpath, duration, skip_reason FROM clips WHERE id=?",
                                     (int(h["clip_id"]),)).fetchone()
+                                if clip_row is not None and (clip_row["skip_reason"] if hasattr(clip_row, "keys") else clip_row[3]) is not None:
+                                    continue  # outside the owner's scope: never shown
                                 if clip_row is None:
                                     path_val = None
                                     relpath_val = ""
@@ -425,6 +427,8 @@ def ask(work: str, question: str, *, client=None, governor=None, cap_usd: float 
                     "JOIN watches ON watches.reel_id = reels.id "
                     "JOIN uploads ON uploads.reel_id = reels.id "
                     "WHERE watches.status='ok' "
+                    "AND EXISTS (SELECT 1 FROM reel_items ri JOIN clips c ON c.id = ri.clip_id "
+                    "WHERE ri.reel_id = reels.id AND c.skip_reason IS NULL) "
                     f"AND EXISTS (SELECT 1 FROM logs WHERE logs.reel_id = reels.id AND logs.kind IN ({placeholders})) "
                     "ORDER BY reels.id",
                     list(rewatch_kinds)).fetchall()
@@ -434,6 +438,8 @@ def ask(work: str, question: str, *, client=None, governor=None, cap_usd: float 
                     "JOIN watches ON watches.reel_id = reels.id "
                     "JOIN uploads ON uploads.reel_id = reels.id "
                     "WHERE watches.status='ok' "
+                    "AND EXISTS (SELECT 1 FROM reel_items ri JOIN clips c ON c.id = ri.clip_id "
+                    "WHERE ri.reel_id = reels.id AND c.skip_reason IS NULL) "
                     "ORDER BY reels.id").fetchall()
             reels_list = [dict(r) for r in reels_rows]
             # 2. Price it
@@ -494,8 +500,10 @@ def ask(work: str, question: str, *, client=None, governor=None, cap_usd: float 
                         if int(h["seq"]) < 0:
                             continue
                         clip_row = conn.execute(
-                            "SELECT path, relpath, duration FROM clips WHERE id=?",
+                            "SELECT path, relpath, duration, skip_reason FROM clips WHERE id=?",
                             (int(h["clip_id"]),)).fetchone()
+                        if clip_row is not None and (clip_row["skip_reason"] if hasattr(clip_row, "keys") else clip_row[3]) is not None:
+                            continue  # outside the owner's scope: never shown
                         if clip_row is None:
                             path_val = None
                             relpath_val = ""

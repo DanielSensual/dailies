@@ -273,6 +273,21 @@ class AskTest(unittest.TestCase):
         self.assertEqual(sorted(r["ref"] for r in self.ledger()), ["rewatch:reel:1", "rewatch:reel:3"])
         self.assertEqual(self.conn.execute("SELECT mode FROM answers").fetchone()[0], "rewatch")
 
+    def test_rewatch_stays_inside_the_scope(self) -> None:
+        # the owner narrowed the scope after the watch: reel 3 now holds nothing in scope, and in
+        # reel 1 the beach clip is out. Reel 3 is not asked; a hit on the beach clip is dropped.
+        self.conn.executemany("UPDATE clips SET skip_reason='excluded' WHERE id=?",
+                              [(self.aerial,), (self.phone,), (self.beach,)])
+        self.conn.commit()
+        hits = {"file-1": [{"n": 1, "tc": "00:30", "text": "Fish flops on the sand"},
+                           {"n": 2, "tc": "01:10", "text": "Dancer laughs at the question"}],
+                "file-3": [{"n": 1, "tc": "00:02", "text": "Laughter heard off camera"}]}
+        client = FakeClient(self.FISH_PLAN, [], hits)
+        result = self.run_ask("someone laughing", client, rewatch=True, yes=True)
+        self.assertEqual([c["content"][0]["file_id"] for c in client.named(prompts.SCHEMA_NAME)], ["file-1"])
+        self.assertEqual([(r["clip_id"], r["text"]) for r in result["results"]],
+                         [(self.talk, "Dancer laughs at the question")])
+
     def test_rewatch_can_be_limited_to_kinds(self) -> None:
         client = FakeClient(self.FISH_PLAN, [], {})
         result = self.run_ask("orbit shots", client, rewatch=True, yes=True, rewatch_kinds=["drone"])

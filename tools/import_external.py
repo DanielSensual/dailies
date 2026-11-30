@@ -51,7 +51,9 @@ def main() -> int:
     ap.add_argument("--cap", type=float, default=9.0)
     ap.add_argument("--calibration", help="JSONL of calibration calls, each with a `usage` dict")
     ap.add_argument("--muse", help="trace/muse-usage.jsonl written by tools/muse_usage.py")
-    ap.add_argument("--ledger-db", action="append", default=[], help="catalog.sqlite of another work dir (repeatable)")
+    ap.add_argument("--ledger-db", action="append", default=[],
+                    help="catalog.sqlite of another work dir (repeatable); PATH@ISO-TIME counts only rows from"
+                         " that time on, for a work dir that started as a copy of this one")
     ap.add_argument("--usage-jsonl", action="append", default=[], help="JSONL with token counts per line (repeatable)")
     args = ap.parse_args()
 
@@ -63,14 +65,17 @@ def main() -> int:
         for r in read_jsonl(args.muse):
             entries.append(("build", PREFIX + f"muse:{r['brief']}:{r['session_id'][:8]}", r,
                             f"Muse Code session, {r['calls']} model calls"))
-    for path in args.ledger_db:
+    for spec in args.ledger_db:
+        # A copied catalog carries the original's ledger; PATH@SINCE skips the copied rows.
+        path, _, since = spec.partition("@")
         other = sqlite3.connect(path)
         other.row_factory = sqlite3.Row
         name = os.path.basename(os.path.dirname(os.path.abspath(path)))
+        where = "status != 'reserved'" + (" AND ts >= ?" if since else "")
         for row in other.execute(
                 "SELECT stage, COUNT(*) calls, SUM(input_tokens) input_tokens, SUM(cached_tokens) cached_tokens,"
                 " SUM(output_tokens) output_tokens, SUM(reasoning_tokens) reasoning_tokens, SUM(cost_usd) cost"
-                " FROM ledger WHERE status != 'reserved' GROUP BY stage"):
+                f" FROM ledger WHERE {where} GROUP BY stage", (since,) if since else ()):
             entries.append(("bakeoff", PREFIX + f"{name}:{row['stage']}", dict(row),
                             f"{row['calls']} {row['stage']} calls in {name}"))
         other.close()
