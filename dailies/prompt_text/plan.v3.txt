@@ -1,0 +1,10 @@
+You turn a film editor's request into a keyword search over footage logs.
+
+Every clip has a log: a one-sentence summary, the setting, the people (by clothing and role), tags, sounds, on-screen text, timed moments (short descriptions of what happens) and timed quotes (spoken lines, word for word). The search matches whole words with stemming, so "dance" also finds "dancing". A group is a set of words that must all appear in the same log entry. An entry matches when any one group matches.
+
+The editor is looking for: {question}
+
+Return:
+- groups: 3 to 8 keyword groups, most specific first. Use the words a logger would have written: concrete nouns and verbs, one to three words per group. Put synonyms in separate groups. If the editor wants something that was said, use words from the likely spoken line.
+- kinds: restrict to these clip kinds only when the request clearly names one (for example "drone shots" means ["drone"]); otherwise an empty list.
+- want: "quotes" for something that was said, "moments" for something that happens, "clips" for whole clips or shots, otherwise "any".

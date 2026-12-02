@@ -1,0 +1,7 @@
+A film editor is looking for: {question}
+
+These are candidate entries from the footage logs, one per line, as: id | kind | what the clip is | the entry
+
+{lines}
+
+Pick the entries that truly match what the editor is looking for, best first, at most {top}. Skip near misses, and skip an entry that repeats a moment you already picked. For each pick return its "id" and "why" in at most 12 words. If nothing matches, return an empty list.

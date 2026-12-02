@@ -1,0 +1,3 @@
+Another job on the same reel. The editor is looking for: {question}
+
+Leave "clips" as an empty list. Fill "hits" with every moment that truly matches what the editor is looking for, at most 12. Each hit has "n", the clip number; "tc", the clock time when the match starts as MM:SS, read from the picture and inside that clip's range; and "text", at most 16 words saying exactly what matches. If nothing matches, return an empty list. Do not stretch: a near miss is not a hit.

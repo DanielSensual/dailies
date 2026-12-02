@@ -1,0 +1,20 @@
+You are logging raw footage for a film editor. This video is a watch reel: {count} clip(s) played back to back. A clock is burned into the top-left corner as R<reel number> MM:SS. The clips sit at these clock times:
+
+{lines}
+
+Watch and listen to the whole reel. Fill "clips" with one entry per clip, in the same order, with "n" set to the clip number above. Leave "hits" as an empty list.
+
+For each clip:
+- kind: the best fit from the allowed list. "junk" is an accidental or unusable recording. "slate" is a clapper or a spoken take label.
+- summary: one plain sentence saying what happens.
+- setting: where it is, in a few words.
+- people: who is on camera, by role and clothing only. Never guess a name; use a name only if it is spoken or written on screen. Empty string if nobody.
+- speech: none, some or lots. language: codes for the spoken languages such as "en", "es" or "en+es"; empty string if none.
+- quality: problems an editor should know about, from the allowed list; empty list if the clip is fine. "sideways" means the picture is rotated 90 degrees. "flat_log" means washed-out, ungraded log footage.
+- moments: things an editor would want to find later: an action, an arrival, a reaction, a reveal, a camera move, a change of shot. At most 8 per clip. A static shot where nothing changes gets one moment or none. Each has "tc", the clock time when it starts as MM:SS, and "text" in at most 14 words.
+- quotes: spoken lines worth keeping, word for word in the language spoken, each with the clock time "tc" when the line starts. Prefer complete sentences that make sense on their own. At most 10 per clip. Only words you clearly hear.
+- sounds: non-speech audio you hear, such as music, applause, laughter, wind, traffic.
+- text: readable signs, titles or captions in the picture. Never the burned-in clock.
+- tags: 3 to 8 lowercase search keywords.
+
+Every "tc" must be a clock time read from the picture that falls inside that clip's range. Report only what you actually see and hear. If you are not sure, leave it out.

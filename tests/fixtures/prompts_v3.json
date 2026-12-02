@@ -1,0 +1,46 @@
+{
+ "constants": {
+  "EFFORT": "minimal",
+  "EMPTY_REPLY": "{\"clips\": [], \"hits\": []}",
+  "JUDGE_NAME": "judge",
+  "KINDS": [
+   "interview",
+   "talking_head",
+   "broll",
+   "event",
+   "performance",
+   "drone",
+   "vlog",
+   "screen",
+   "slate",
+   "graphics",
+   "junk",
+   "other"
+  ],
+  "PLAN_NAME": "plan",
+  "PROMPT_VERSION": "v3",
+  "QUALITY": [
+   "dark",
+   "overexposed",
+   "shaky",
+   "out_of_focus",
+   "flat_log",
+   "sideways",
+   "wind_noise",
+   "clipped_audio",
+   "accidental"
+  ],
+  "SCHEMA_NAME": "dailies"
+ },
+ "sha256": {
+  "JUDGE_SCHEMA": "25c39e06bce22c6f39656966193574368a867f8a518857753aaa1f54b0c010e1",
+  "PLAN_SCHEMA": "4ef6ff17e8ad9da557f6d96f05c75afa9c33fc9f8c5e1dc2050d67ecd7a77492",
+  "SCHEMA": "19cf33739333cf110cff0e89acb4cb008313ba512746899e179b00177d6a01bd",
+  "ask_followup": "733adfbc77c55810681bedb65b28c93739e52986310fd2960e186764ecf2a6dc",
+  "followup_messages": "9bba19c253c74c811a8da676753eec0358cb3f3b5889026aa8c1bd0fe2764a3c",
+  "judge_prompt": "9f73d03dc5fcd836b9eae8da1ae74c0d199fd1e0bff9e0aeca0c701941637fb3",
+  "plan_prompt": "0ae04c20ab830b8d59cd4aa780941959c7ee999d17b55635078086a99879041a",
+  "speech_followup": "7933df470051491f86ff156bdc057453fbe16586aee44d103634e1f6677b2050",
+  "watch_prompt": "3f1a1d87d12898bfac7c63e3e767afa45da9d0f036690aea3bcc94995a0b574d"
+ }
+}
