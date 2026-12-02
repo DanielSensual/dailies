@@ -1,4 +1,4 @@
-"""Command line entry point: `python3 -m dailies <stage> ...`."""
+"""Dailies command line shell (brief B20)."""
 
 from __future__ import annotations
 
@@ -6,45 +6,56 @@ import argparse
 import importlib
 import sys
 
-# Stage modules, in pipeline order. A stage that is not built yet is skipped.
-STAGES = ["scan", "scope", "mezz", "reels", "watch", "ask", "cut", "receipt", "accuracy", "serve", "mcp"]
+STAGES = (
+    "scan",
+    "scope",
+    "mezz",
+    "reels",
+    "watch",
+    "ask",
+    "cut",
+    "receipt",
+    "accuracy",
+    "serve",
+    "mcp",
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="dailies", description="Muse Ember watches every clip you ever shot.")
-    sub = parser.add_subparsers(dest="stage", required=True)
+    parser = argparse.ArgumentParser(
+        prog="dailies",
+        description="Muse Ember watches every clip you ever shot.",
+    )
+    subparsers = parser.add_subparsers(dest="stage", required=True)
     for name in STAGES:
+        mod_name = f"dailies.{name}"
         try:
-            module = importlib.import_module(f"dailies.{name}")
+            module = importlib.import_module(mod_name)
         except ModuleNotFoundError as exc:
-            if exc.name == f"dailies.{name}":
+            if exc.name == mod_name:
                 continue
             raise
-        module.add_parser(sub)
+        module.add_parser(subparsers)
     return parser
 
 
-def _reapply_scope(work: str) -> None:
-    """A scan can add clips or reset duplicates; the scope decision must survive it."""
-    try:
-        from dailies import scope
-    except ModuleNotFoundError as exc:
-        if exc.name == "dailies.scope":
-            return
-        raise
-    result = scope.after_scan(work)
-    if result is not None:
-        print(f"scope: {result['rules']} rules re-applied | {result['in_scope']} clips in scope, "
-              f"{result['excluded']} excluded", file=sys.stderr)
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    code = int(args.func(args) or 0)
+def main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    code = args.func(args)
+    code = 0 if code is None else int(code)
     if args.stage == "scan" and code == 0:
-        _reapply_scope(args.work)
+        try:
+            scope = importlib.import_module("dailies.scope")
+        except ModuleNotFoundError as exc:
+            if exc.name == "dailies.scope":
+                return code
+            raise
+        result = scope.after_scan(args.work)
+        if result is not None:
+            print(
+                f"scope: {result['rules']} rules re-applied | "
+                f"{result['in_scope']} clips in scope, {result['excluded']} excluded",
+                file=sys.stderr,
+            )
     return code
-
-
-if __name__ == "__main__":
-    sys.exit(main())
