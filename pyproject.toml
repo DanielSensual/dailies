@@ -16,3 +16,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["dailies"]
+
+[tool.setuptools.package-data]
+dailies = ["prompt_text/*.txt", "web/*"]
